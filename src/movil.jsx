@@ -355,6 +355,19 @@ export const ESTILOS_MOVIL = `
   .mv-fila { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 5px 0; border-top: 1px solid var(--line); }
   .mv-fila:first-child { border-top: none; }
   .mv-fila > span:last-child { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mv-lote { display: flex; flex-direction: column; gap: 8px; }
+  .mv-lote-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .mv-lote-tabs .agri-chip { padding: 4px 10px; font-size: 12px; }
+  .mv-mov-grupo { background: var(--paper-raised); border: 1px solid var(--line); border-radius: 6px; padding: 8px 9px; }
+  .mv-mov-cabeza { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 700; }
+  .mv-mov-ota { font-size: 11px; color: var(--gold); font-weight: 500; white-space: nowrap; }
+  .mv-mov-labor { font-size: 11.5px; color: var(--ink-soft); margin-top: 1px; }
+  .mv-mov-labor b { color: var(--ink); font-weight: 600; }
+  .mv-mov-fila { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0 0; margin-top: 6px; border-top: 1px dashed var(--line); font-size: 12.5px; }
+  .mv-mov-concepto { display: flex; flex-direction: column; min-width: 0; }
+  .mv-mov-rubro { font-size: 10.5px; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.02em; margin-bottom: 1px; }
+  .mv-mov-cant { display: flex; flex-direction: column; align-items: flex-end; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mv-mov-dosis { font-size: 11px; color: var(--ink-soft); font-weight: 500; }
   .mv-mas { margin-top: 6px; background: none; border: none; color: var(--teal); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 0; cursor: pointer; }
   .mv-vacio { font-size: 13px; color: var(--ink-soft); padding: 14px 0; text-align: center; }
   .mv-nota { font-size: 11.5px; color: var(--ink-soft); line-height: 1.4; }

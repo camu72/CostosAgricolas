@@ -296,6 +296,101 @@ function costoPorRubroLote(rows) {
 }
 
 // ---------------------------------------------------------------------------
+// Detalle de un lote en el celular (30/11/2026): las dos pestañas del detalle de la vista
+// completa, "Movimientos" y "Resumen por rubro", con las mismas funciones
+// (ordenarMovimientosLote, hasPorGrupoMovs, dosisLabor, construirResumenLote).
+// ---------------------------------------------------------------------------
+function DetalleLoteMovil({ rows, ha, L }) {
+  const [tab, setTab] = useState("movimientos");
+  const movs = useMemo(() => ordenarMovimientosLote(rows), [rows]);
+  const resumen = useMemo(() => construirResumenLote(movs, ha), [movs, ha]);
+  const hasGrupo = useMemo(() => hasPorGrupoMovs(movs), [movs]);
+  if (!movs.length) return <div className="mv-vacio">Sin movimientos</div>;
+  // Grupos fecha + labor + OTA (bloques continuos, como en la tabla de la vista completa)
+  const grupos = [];
+  movs.forEach((r, i) => {
+    const prev = movs[i - 1];
+    const mismo = prev && prev["Fecha"] === r["Fecha"] && prev["Origen"] === r["Origen"] && prev["OTA"] === r["OTA"];
+    if (!mismo) grupos.push({ ini: i, filas: [] });
+    grupos[grupos.length - 1].filas.push(r);
+  });
+  return (
+    <div className="mv-lote">
+      <div className="mv-lote-tabs">
+        <button className="agri-chip" data-active={tab === "movimientos"} onClick={() => setTab("movimientos")}>Movimientos ({movs.length})</button>
+        <button className="agri-chip" data-active={tab === "resumen"} onClick={() => setTab("resumen")}>Resumen por rubro</button>
+      </div>
+      {tab === "movimientos" ? (
+        grupos.map((g) => {
+          const r0 = g.filas[0];
+          const hg = hasGrupo[g.ini];
+          return (
+            <div key={g.ini} className="mv-mov-grupo">
+              <div className="mv-mov-cabeza">
+                <span>{fmtDate(r0["Fecha"])}</span>
+                {r0["OTA"] && <span className="mv-mov-ota">{otaCorta(r0["OTA"])}</span>}
+              </div>
+              <div className="mv-mov-labor">
+                {r0["Origen"]}{hg && <b> · {fmtNum(hg.has, 2)} {hg.unidad}</b>}
+              </div>
+              {g.filas.map((r, k) => {
+                const dosis = dosisLabor(r, ha);
+                const nuevoRubro = k === 0 || g.filas[k - 1]["Tipo item"] !== r["Tipo item"];
+                return (
+                  <div key={k} className="mv-mov-fila">
+                    <span className="mv-mov-concepto">
+                      {nuevoRubro && <span className="mv-mov-rubro">{r["Tipo item"]}</span>}
+                      {r["Concepto"]}
+                    </span>
+                    <span className="mv-mov-cant">
+                      {fmtNum(r["Cantidad"], 1)} {r["Unid."]}
+                      <span className="mv-mov-dosis">{dosis === null ? "—" : `${fmtDosis(dosis.valor)} ${r["Unid."]}/${dosis.unidad}`}</span>
+                      {!L && (r["Total"] === null
+                        ? <span className="mv-mov-dosis">sin precio</span>
+                        : <span className="mv-mov-dosis" style={{ color: "var(--ink)", fontWeight: 600 }}>{fmtUSD2(r["Total"])}</span>)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })
+      ) : (
+        resumen.map((dg) => (
+          <div key={dg.tipoDet} className="mv-mov-grupo">
+            <div className="mv-mov-cabeza" style={{ textTransform: "uppercase", letterSpacing: "0.02em" }}>
+              <span>{dg.tipoDet}</span>
+              {!L && <span>{fmtUSD2(dg.costo)}{dg.costoHa !== null ? ` · ${fmtUSD2(dg.costoHa)}/ha` : ""}</span>}
+            </div>
+            {dg.rubros.map((rg) => (
+              <React.Fragment key={rg.rubro}>
+                <div className="mv-mov-labor" style={{ marginTop: 6, display: "flex", justifyContent: "space-between", gap: 8 }}>
+                  <b>{rg.rubro}</b>
+                  {!L && <b>{fmtUSD2(rg.costo)}</b>}
+                </div>
+                {rg.conceptos.map((cg) => (
+                  <div key={cg.concepto} className="mv-mov-fila">
+                    <span className="mv-mov-concepto">
+                      {cg.concepto}
+                      <span className="mv-mov-rubro" style={{ marginTop: 1, textTransform: "none", letterSpacing: 0 }}>{cg.items} {cg.items === 1 ? "ítem" : "ítems"}</span>
+                    </span>
+                    <span className="mv-mov-cant">
+                      {fmtNum(cg.cant, 1)} {cg.unid}
+                      <span className="mv-mov-dosis">{cg.dosisHa === null ? "—" : `${fmtDosis(cg.dosisHa)} ${cg.unid}/ha`}</span>
+                      {!L && <span className="mv-mov-dosis" style={{ color: "var(--ink)", fontWeight: 600 }}>{fmtUSD2(cg.costo)}</span>}
+                    </span>
+                  </div>
+                ))}
+              </React.Fragment>
+            ))}
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Vista "Labores" (27/11/2026): seguimiento de labores sin precios.
 // Reglas acordadas con el usuario:
 //   - la labor es "Origen"; cada OTA es una labor; toda labor (propia o contratada) tiene su fila de servicio;
@@ -1274,28 +1369,13 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
           detalle: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"} · ${fmtNum(e.lotes)} ${e.lotes === 1 ? "lote" : "lotes"}${e.ultima ? ` · última ${fmtDate(e.ultima)}` : ""}`,
         }))} />
       </MTarjeta>
-      <MTarjeta titulo="Lotes" sub="Ordenados por la última labor. Tocá un lote para ver sus labores.">
+      <MTarjeta titulo="Lotes" sub="Ordenados por la última labor. Tocá un lote para ver sus movimientos.">
         <MLista limite={15} textoMas="Ver todos los lotes"
           items={[...loteAgg].sort((a, b) => (b.ultima || "").localeCompare(a.ultima || "")).map((e, i) => ({
             key: `${e.campo}|${e.lote}|${e.cultivo}|${e.variedad}`, titulo: nombreLote(e), color: cultivoColor(e.cultivo, i),
             sub: `${e.cultivo}${e.variedad ? ` · ${e.variedad}` : ""} · ${fmtNum(e.ha, 1)} ha`,
             valor: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"}`, valorSub: e.ultima ? `última ${fmtDate(e.ultima)}` : undefined,
-            contenido: () => {
-              const rs = filasDeLote(e);
-              const labs = trabajosLabores(rs).sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
-              const ins = insumosAplicados(rs);
-              return (
-                <>
-                  <MFilas filas={labs.map((t) => [`${fmtDate(t.fecha)} · ${t.labor}`, `${fmtNum(t.cant, 1)} ${t.unidad}`, t.contratista])} />
-                  {ins.length > 0 && (
-                    <>
-                      <div className="mv-item-sub" style={{ fontWeight: 600, margin: "8px 0 2px" }}>Insumos aplicados (dosis promedio)</div>
-                      <MFilas filas={ins.map((x) => [x.concepto, x.dosis === null ? `${fmtNum(x.cant, 1)} ${x.unid}` : `${fmtDosis(x.dosis)} ${x.unid}/ha`])} />
-                    </>
-                  )}
-                </>
-              );
-            },
+            contenido: () => <DetalleLoteMovil rows={filasDeLote(e)} ha={e.ha} L={L} />,
           }))} />
       </MTarjeta>
     </>
@@ -1324,7 +1404,7 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
           detalle: `${kpis.superficie > 0 ? `${fmtUSD2(e.costo / kpis.superficie)}/ha · ` : ""}${e.tipoDet === "SERVICIOS" ? "servicio" : e.tipoDet === "INSUMOS" ? "insumo" : ""}`,
         }))} />
       </MTarjeta>
-      <MTarjeta titulo="Lotes" sub="Ordenados por costo por hectárea. Tocá un lote para ver sus rubros.">
+      <MTarjeta titulo="Lotes" sub="Ordenados por costo por hectárea. Tocá un lote para ver sus movimientos.">
         <MLista limite={15} textoMas="Ver todos los lotes"
           items={[...loteAgg].sort((a, b) => b.costoHa - a.costoHa).map((e, i) => ({
             key: `${e.campo}|${e.lote}|${e.cultivo}|${e.variedad}`, titulo: nombreLote(e), color: cultivoColor(e.cultivo, i),
@@ -1336,8 +1416,7 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
                   ["Insumos", fmtUSD(e.insumos)], ["Servicios", fmtUSD(e.servicios)], ["Total", fmtUSD(e.total)],
                   e.sinPrecio > 0 ? ["Ítems sin precio", fmtNum(e.sinPrecio)] : null,
                 ]} />
-                <div className="mv-item-sub" style={{ fontWeight: 600, margin: "8px 0 2px" }}>Por rubro</div>
-                <MFilas filas={costoPorRubroLote(filasDeLote(e)).filter((x) => x.value > 0).map((x) => [x.name, `${fmtUSD(x.value)}${e.ha > 0 ? ` · ${fmtUSD2(x.value / e.ha)}/ha` : ""}`])} />
+                <div style={{ marginTop: 10 }}><DetalleLoteMovil rows={filasDeLote(e)} ha={e.ha} L={L} /></div>
               </>
             ),
           }))} />
