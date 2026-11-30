@@ -346,8 +346,8 @@ export const ESTILOS_MOVIL = `
   .mv-item-cabeza { display: flex; align-items: flex-start; gap: 6px; width: 100%; background: none; border: none; padding: 0; font: inherit; color: var(--ink); text-align: left; }
   .mv-item-flecha { color: var(--ink-soft); padding-top: 1px; flex: 0 0 auto; }
   .mv-item-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .mv-item-titulo { font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
-  .mv-item-sub { font-size: 11.5px; color: var(--ink-soft); font-weight: 400; margin-top: 1px; }
+  .mv-item-titulo { font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; min-width: 0; }
+  .mv-item-sub { font-size: 11.5px; color: var(--ink-soft); font-weight: 400; margin-top: 1px; overflow-wrap: anywhere; }
   .mv-item-valor { display: flex; flex-direction: column; align-items: flex-end; font-size: 14px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .mv-item-barra { margin: 6px 0 0 21px; height: 5px; }
   .mv-item-cuerpo { margin: 8px 0 2px 21px; padding: 8px 10px; background: var(--paper); border-radius: 6px; }
@@ -404,9 +404,11 @@ export const ESTILOS_MOVIL = `
   .pm-dash { display: flex; align-items: center; gap: 8px; width: 100%; background: var(--paper-raised); border: none; border-top: 1px solid var(--line); padding: 10px 10px; font: inherit; color: var(--ink); text-align: left; cursor: pointer; }
   .pm-dash:first-child { border-top: none; }
   .pm-dash:disabled { cursor: default; color: var(--ink-soft); background: transparent; }
-  .pm-dash-nombre { flex: 1; font-size: 14px; font-weight: 600; min-width: 0; }
+  /* Nombre arriba y fecha abajo: con letra grande en el teléfono no se superponen (30/11/2026) */
+  .pm-dash-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .pm-dash-nombre { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
   .pm-dash:disabled .pm-dash-nombre { font-weight: 500; }
-  .pm-dash-fecha { font-size: 12px; color: var(--ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .pm-dash-fecha { font-size: 12px; color: var(--ink-soft); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .pm-dash-flecha { color: var(--ink-soft); flex: 0 0 auto; }
   .pm-acciones { display: flex; gap: 6px; flex-wrap: wrap; }
   .pm-acciones .agri-btn { flex: 1 1 auto; justify-content: center; }

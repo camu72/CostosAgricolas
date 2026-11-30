@@ -432,8 +432,10 @@ function TarjetaPerfil({ perfil, appUrl, esAdmin, publicadores, adminUid, onErro
             const f = fmtFechaHora(perfil.actualizado[d.nodo]);
             return (
               <button key={d.key} className="pm-dash" disabled={!f} onClick={() => irA({ cliente: perfil.slug, dashboard: d.key })}>
-                <span className="pm-dash-nombre">{d.label}</span>
-                <span className="pm-dash-fecha">{f ? `${f.fecha} ${f.hora}` : "sin publicar"}</span>
+                <span className="pm-dash-texto">
+                  <span className="pm-dash-nombre">{d.label}</span>
+                  <span className="pm-dash-fecha">{f ? `${f.fecha} · ${f.hora}` : "sin publicar"}</span>
+                </span>
                 {f && <ChevronRight size={15} className="pm-dash-flecha" />}
               </button>
             );
