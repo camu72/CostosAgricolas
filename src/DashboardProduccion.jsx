@@ -11,6 +11,7 @@ import {
 import { ref as dbRef, onValue, set as dbSet } from "firebase/database";
 import { PdfMenu, generarPDF, filaGrupo, filaTotal, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, leerCultivos, mapaColoresCultivos, colorDeCultivo, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
+import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MSegmento, MChips, MKpis, MKpi, MTarjeta, MBarras, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
 
 // PDF de Producción: Resumen, Pantalla y Totales por depósito (con detalle opcional)
 const MODOS_PDF_PROD = [
@@ -651,7 +652,114 @@ export default function DashboardProduccion({ slug, isAdmin, cloudDb, onLogout, 
   );
 
   // -------------------------------------------------------------------------
-  return (
+  // Vista para celular (resumen). Usa los mismos valores de la vista completa (kpis,
+  // cosechaPorCultivo, cosechaPorLote, stockPorDeposito, filtered). El PDF sale de la vista completa.
+  // -------------------------------------------------------------------------
+  const modoMovil = useModoMovil();
+  const pdfMovil = usePdfMovil(exportarPDF);
+  const [filtrosMovil, setFiltrosMovil] = useState(false);
+  const nFiltrosMovil = [admin, campo, tipoMov].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0);
+  const totalCosechaLotes = cosechaPorLote.reduce((a, g) => ({ tn: a.tn + g.tn, viajes: a.viajes + g.viajes }), { tn: 0, viajes: 0 });
+  const grupoDeposito = (tipo) => {
+    const t = String(tipo).toLowerCase();
+    return t === "planta de acopio" ? "Planta de acopio" : t === "temporal" ? "Silo bolsa" : tipo || "Otro depósito";
+  };
+  const periodo = (l) => (l.primera ? (l.primera === l.ultima ? fmtDate(l.primera) : `${fmtDate(l.primera)} – ${fmtDate(l.ultima)}`) : "sin fecha");
+  const kpisMovil = [
+    <MKpi key="cos" label="Tn cosechadas" valor={fmtNum(kpis.tnCosechadas, 1)} sub={`${fmtNum(totalCosechaLotes.viajes)} viajes de cosecha`} />,
+    <MKpi key="pla" label="Stock en planta" valor={`${fmtNum(kpis.stockPlanta, 1)} tn`} />,
+    ...(Math.abs(kpis.stockSilo) >= 0.05 ? [<MKpi key="silo" label="Stock en silo bolsa" valor={`${fmtNum(kpis.stockSilo, 1)} tn`} />] : []),
+    ...(kpis.stockPermanente !== 0 ? [<MKpi key="otr" label="Stock en otros dep." valor={`${fmtNum(kpis.stockPermanente, 1)} tn`} />] : []),
+  ];
+
+  const vistaMovil = (
+    <div className="mv">
+      <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF_PROD)} onPdf={pdfMovil.pedir}
+        nota={sinNetoD > 0 ? `${fmtNum(sinNetoD)} ${sinNetoD === 1 ? "fila sin Neto D. usa" : "filas sin Neto D. usan"} Neto O.` : undefined}
+        filtrosActivos={nFiltrosMovil} onFiltros={() => setFiltrosMovil(true)} />
+      <MSegmento chico opciones={[["O", "Peso Neto O."], ["D", "Peso Neto D."]]} valor={peso} onChange={setPeso} />
+      <MChips valor={cultivo} onChange={setCultivo} opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c])]} />
+      {filtered.length === 0 ? (
+        <div className="agri-card mv-vacio">Ningún registro coincide con los filtros.</div>
+      ) : (
+        <>
+          <MKpis>{kpisMovil.map((k, i) => (kpisMovil.length % 2 === 1 && i === kpisMovil.length - 1 ? React.cloneElement(k, { ancho: true }) : k))}</MKpis>
+          <MTarjeta titulo="Cosecha por cultivo" sub="Toneladas cosechadas">
+            <MBarras vacio="Sin cosecha" items={cosechaPorCultivo.map((e, i) => ({
+              key: e.name, label: e.name, valor: e.value, texto: fmtTn(e.value), color: cultivoColor(e.name, i),
+              detalle: kpis.tnCosechadas > 0 ? `${fmtNum((e.value / kpis.tnCosechadas) * 100, 1)} % del total` : undefined,
+            }))} />
+          </MTarjeta>
+          <MTarjeta titulo="Cosecha por campo" sub="Toneladas entregadas por cada lote. Tocá un campo para ver sus lotes.">
+            <MLista vacio="Sin cosecha" items={cosechaPorLote.map((g) => ({
+              key: g.campo, titulo: g.campo, sub: `${g.lotes.length} ${g.lotes.length === 1 ? "lote" : "lotes"}`,
+              valor: fmtTn(g.tn), valorSub: `${fmtNum(g.viajes)} viajes`,
+              contenido: () => (
+                <MLista limite={10} textoMas="Ver todos los lotes" items={g.lotes.map((l) => ({
+                  key: `${l.lote}|${l.cultivo}`, titulo: `Lote ${l.lote}`, color: cultivoColor(l.cultivo, cultivos.indexOf(l.cultivo)),
+                  sub: `${l.cultivo} · ${periodo(l)}`, valor: fmtTn(l.tn), valorSub: `${fmtNum(l.viajes)} viajes`,
+                }))} />
+              ),
+            }))} />
+          </MTarjeta>
+          <MTarjeta titulo="Stock por depósito" sub="Tocá un depósito para ver sus movimientos.">
+            <MLista vacio="Sin stock en depósitos" limite={10} textoMas="Ver todos los depósitos" items={stockPorDeposito.map((d) => ({
+              key: `${d.tipo}||${d.nombre}`, titulo: d.nombre, sub: grupoDeposito(d.tipo), valor: fmtTn(d.stock),
+              contenido: () => {
+                const movs = filtered.filter((r) => r["ODT"] === d.nombre).sort((a, b) => (b["Fecha"] || "").localeCompare(a["Fecha"] || ""));
+                const ent = movs.filter((r) => r.kg > 0).reduce((s, r) => s + r.kg, 0) / 1000;
+                const sal = movs.filter((r) => r.kg < 0).reduce((s, r) => s + Math.abs(r.kg), 0) / 1000;
+                return (
+                  <>
+                    <MFilas filas={[["Total ingresado", `${fmtNum(ent, 1)} tn`], ["Total egresado", `${fmtNum(sal, 1)} tn`], ["Movimientos", fmtNum(movs.length)]]} />
+                    <div className="mv-item-sub" style={{ fontWeight: 600, margin: "8px 0 2px" }}>Últimos movimientos</div>
+                    <MFilas filas={movs.slice(0, 10).map((r) => [
+                      `${fmtDate(r["Fecha"])} · ${r["Cultivo"]}`,
+                      <span style={{ color: r.kg > 0 ? "var(--green)" : "var(--rust)" }}>{r.kg > 0 ? "+" : ""}{fmtNum(r.kg / 1000, 1)} tn{peso === "D" && !r["Neto D."] ? " *" : ""}</span>,
+                      r["ODT Contrap."] || r["CampoOrigen"] || r["Campo"] || "",
+                    ])} />
+                  </>
+                );
+              },
+            }))} />
+          </MTarjeta>
+        </>
+      )}
+      <MVerCompleto detalle="Gráficos por campo y evolución mensual, detalle de movimientos paginado y exportación a Excel." />
+      <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
+        onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setTipoMov("Todos"); }}>
+        <MCampoFiltro label="Campo">
+          <select className="agri-select" value={campo} onChange={(e) => setCampo(e.target.value)}>
+            <option value="Todos">Todos los campos</option>
+            {campos.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </MCampoFiltro>
+        <MCampoFiltro label="Tipo">
+          <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}>
+            <option value="Todos">Cosecha y movimientos</option>
+            <option value="Cosecha">Solo cosecha</option>
+            <option value="Movimiento de grano">Solo movimientos</option>
+          </select>
+        </MCampoFiltro>
+        {admins.length > 1 && (
+          <MCampoFiltro label="Administración">
+            <select className="agri-select" value={admin} onChange={(e) => setAdmin(e.target.value)}>
+              <option value="Todos">Todas las admins</option>
+              {admins.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </MCampoFiltro>
+        )}
+        <MCampoFiltro label="Buscar">
+          <input className="agri-input" placeholder="Campo, lote, ODT, dominio…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+        </MCampoFiltro>
+      </MPanelFiltros>
+    </div>
+  );
+
+  // -------------------------------------------------------------------------
+  // Vista completa (la de siempre)
+  // -------------------------------------------------------------------------
+  const vistaCompleta = (
     <div className="agri-shell" ref={pdfRootRef}>
       {!bootLoading && subHeader}
       {bootLoading ? (
@@ -1037,4 +1145,15 @@ export default function DashboardProduccion({ slug, isAdmin, cloudDb, onLogout, 
       )}
     </div>
   );
+
+  // En el celular, con datos cargados: el resumen (y la vista completa fuera de la pantalla sólo mientras se genera un PDF)
+  if (modoMovil.resumen && !bootLoading && meta && rows.length > 0) {
+    return (
+      <>
+        {vistaMovil}
+        <LienzoPdf activo={pdfMovil.generando}>{vistaCompleta}</LienzoPdf>
+      </>
+    );
+  }
+  return vistaCompleta;
 }

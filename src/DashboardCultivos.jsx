@@ -9,7 +9,8 @@ import {
   ChevronDown, ChevronUp, Download, Search, X, Cloud, CloudOff, LogOut,
 } from "lucide-react";
 import { ref as dbRef, onValue, set as dbSet } from "firebase/database";
-import { PdfMenu, generarPDF, filaGrupo, filaTotal } from "./pdfExport.jsx";
+import { PdfMenu, generarPDF, filaGrupo, filaTotal, MODOS_PDF } from "./pdfExport.jsx";
+import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MSegmento, MChips, MKpis, MKpi, MTarjeta, MBarras, MLista, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
 import { leerFilasArchivo, leerEncabezado, leerCultivos, mapaColoresCultivos, colorDeCultivo, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
 
 // ---------------------------------------------------------------------------
@@ -1131,7 +1132,153 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
   );
 
   // -------------------------------------------------------------------------
-  return (
+  // Vista para celular (resumen). No calcula nada propio: usa siembra, cosecha, tablaSiembra,
+  // tablaCosecha, etc., los mismos valores de la vista completa. El PDF sale de la vista completa.
+  // -------------------------------------------------------------------------
+  const modoMovil = useModoMovil();
+  const pdfMovil = usePdfMovil(exportarPDF);
+  const [filtrosMovil, setFiltrosMovil] = useState(false);
+  const nFiltrosMovil = [admin, campo, variedad, estado].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0);
+  const txtRinde = (v) => (v === null ? "—" : `${fmtNum(v)} kg/ha`);
+
+  const movilSiembra = (
+    <>
+      <MKpis>
+        <MKpi label="Superficie de los lotes" valor={`${fmtNum(siembra.supLote, 0)} ha`}
+          sub={`${siembra.campos} ${siembra.campos === 1 ? "campo" : "campos"} · ${siembra.lotes} ${siembra.lotes === 1 ? "lote" : "lotes"}`} />
+        <MKpi label="Sembrada activa" valor={`${fmtNum(siembra.activa, 0)} ha`} sub={`Planificada: ${fmtNum(siembra.supPlan, 0)} ha`} />
+        <MKpi label="Avance de siembra" valor={`${fmtNum(siembra.pctSemb, 1)} %`} barra={siembra.pctSemb} />
+        <MKpi label="Habilitada sin cultivo" valor={`${fmtNum(siembra.habilitada, 0)} ha`} sub={`${fmtNum(siembra.libre, 0)} ha libres`} />
+      </MKpis>
+      <MTarjeta titulo="Sembrada por cultivo" sub="Hectáreas activas">
+        <MBarras vacio="Sin siembras"
+          items={[
+            ...siembra.porCultivo.map((c) => ({ key: c.cultivo, label: c.cultivo, valor: c.ha, texto: `${fmtNum(c.ha, 0)} ha`, color: colorDe(c.cultivo),
+              detalle: `${fmtNum(pct(c.ha, siembra.activa), 1)} % de la sembrada activa` })),
+            ...(siembra.habilitada > 0 ? [{ key: "__hab", label: "Habilitado sin cultivo", valor: siembra.habilitada, texto: `${fmtNum(siembra.habilitada, 0)} ha`, color: GRIS_HABILITADO }] : []),
+          ]} />
+      </MTarjeta>
+      <MTarjeta titulo="Siembra por campo" sub="Sembrada activa sobre la superficie de los lotes. Tocá un campo para ver sus lotes.">
+        <MLista items={tablaSiembra.map((g) => ({
+          key: g.campo, titulo: g.campo,
+          sub: `${g.lotes.length} ${g.lotes.length === 1 ? "lote" : "lotes"} · ${fmtNum(g.tot.supLote, 0)} ha`,
+          valor: `${fmtNum(g.tot.pctSemb, 1)} %`, valorSub: `${fmtNum(g.tot.activa, 0)} ha`, pct: g.tot.pctSemb,
+          contenido: () => (
+            <MLista limite={10} textoMas="Ver todos los lotes" items={g.lotes.map((l) => ({
+              key: l.key, titulo: `Lote ${l.lote}${l.superp > 0.005 ? " (R)" : ""}`,
+              sub: `${l.cultivos.length ? l.cultivos.join(", ") : "Sin cultivo"}${l.habilitada > 0 ? ` · ${fmtNum(l.habilitada, 1)} ha habilitadas` : ""}`,
+              valor: `${fmtNum(l.activa, 1)} ha`, valorSub: `${fmtNum(l.pctSemb, 0)} % de ${fmtNum(l.supLote, 1)}`, pct: l.pctSemb,
+            }))} />
+          ),
+        }))} />
+      </MTarjeta>
+    </>
+  );
+
+  const movilCosecha = conCultivo.length === 0 ? (
+    <div className="agri-card mv-vacio">Con estos filtros no hay lotes sembrados.</div>
+  ) : (
+    <>
+      <MKpis>
+        <MKpi label="Avance de cosecha" valor={`${fmtNum(cosecha.pctTri, 1)} %`} barra={cosecha.pctTri}
+          sub={`${fmtNum(cosecha.haTri, 0)} de ${fmtNum(cosecha.activa, 0)} ha activas`} />
+        <MKpi label="Rinde (kg/ha trillada)" valor={unSoloCultivo ? (cosecha.rinde === null ? "—" : fmtNum(cosecha.rinde)) : undefined}
+          sub={unSoloCultivo ? (cosecha.rinde === null ? "Sin superficie trillada" : `Consignado: ${cosecha.rindeCon === null ? "—" : fmtNum(cosecha.rindeCon)}`) : undefined}>
+          {!unSoloCultivo && (
+            <div style={{ marginTop: 4 }}>
+              {rindePorCultivo.map((c) => (
+                <div key={c.cultivo} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, lineHeight: 1.6 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><Punto color={colorDe(c.cultivo)} />{c.cultivo}</span>
+                  <span style={{ fontWeight: 700 }}>{c.rinde === null ? "—" : fmtNum(c.rinde)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </MKpi>
+        <MKpi label="Producción (Neto O)" valor={`${fmtNum(cosecha.netoO / 1000, 1)} tn`}
+          sub={cosecha.kgSinTrilla > 0 ? <span style={{ color: "var(--rust)" }}>{fmtNum(cosecha.kgSinTrilla / 1000, 1)} tn sin superficie trillada</span> : undefined} />
+        <MKpi label="Consignado (Desc D)" valor={`${fmtNum(cosecha.descD / 1000, 1)} tn`}
+          sub={cosecha.netoO > 0 ? `${fmtNum(mermaPct, 2)} % menos que Neto O` : undefined} />
+      </MKpis>
+      <MTarjeta titulo="Por cultivo" sub="Avance de cosecha, producción y rinde">
+        <MBarras max={100} items={rindePorCultivo.map((c) => ({
+          key: c.cultivo, label: c.cultivo, valor: c.pctTri, texto: `${fmtNum(c.pctTri, 1)} % trillado`, color: colorDe(c.cultivo),
+          detalle: `${fmtNum(c.netoO / 1000, 1)} tn · rinde ${txtRinde(c.rinde)} · ${fmtNum(c.haTri, 0)} de ${fmtNum(c.activa, 0)} ha`,
+        }))} />
+      </MTarjeta>
+      <MTarjeta titulo="Cosecha por campo" sub="Avance de cosecha y rinde. Tocá un campo para ver sus lotes.">
+        <MLista items={tablaCosecha.map((g) => ({
+          key: g.campo, titulo: g.campo,
+          sub: `${g.unidades.length} ${g.unidades.length === 1 ? "lote" : "lotes"} · ${fmtNum(g.tot.netoO / 1000, 1)} tn`,
+          valor: `${fmtNum(g.tot.pctTri, 1)} %`, valorSub: g.unCultivo ? txtRinde(g.tot.rinde) : `${fmtNum(g.tot.haTri, 0)} ha trilladas`, pct: g.tot.pctTri,
+          contenido: () => (
+            <MLista limite={10} textoMas="Ver todos los lotes" items={g.unidades.map((u) => ({
+              key: u.key, titulo: `Lote ${u.lote}${u.superp > 0.005 ? " (R)" : ""}`, color: colorDe(u.cultivo),
+              sub: `${u.cultivo}${u.variedad ? ` · ${u.variedad}` : ""}`,
+              valor: txtRinde(u.rinde), valorSub: `${fmtNum(u.netoO / 1000, 1)} tn${u.kgSinTrilla > 0 ? " *" : ""} · ${fmtNum(u.pctTri, 0)} %`, pct: u.pctTri,
+            }))} />
+          ),
+        }))} />
+        <div className="mv-nota" style={{ marginTop: 8 }}>
+          Rinde = Neto (O) / has trilladas, sólo donde hay superficie trillada.
+          {cosecha.kgSinTrilla > 0 && <span style={{ color: "var(--rust)" }}> * kilos cargados sin superficie trillada.</span>}
+        </div>
+      </MTarjeta>
+    </>
+  );
+
+  const vistaMovil = (
+    <div className="mv">
+      <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF)} onPdf={pdfMovil.pedir}
+        filtrosActivos={nFiltrosMovil} onFiltros={() => setFiltrosMovil(true)} />
+      <MSegmento opciones={[["siembra", "Siembra"], ["cosecha", "Cosecha"]]} valor={vista} onChange={setVista} />
+      <MChips valor={cultivo} onChange={setCultivo}
+        opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c]), ...(haySinCultivo ? [[SIN_CULTIVO, "Sin cultivo"]] : [])]} />
+      {filtered.length === 0
+        ? <div className="agri-card mv-vacio">Ningún registro coincide con los filtros.</div>
+        : vista === "siembra" ? movilSiembra : movilCosecha}
+      <MVerCompleto detalle="Gráficos de avance, tablas por lote con el detalle de cada siembra y exportación a Excel." />
+      <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
+        onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); }}>
+        <MCampoFiltro label="Campo">
+          <select className="agri-select" value={campo} onChange={(e) => setCampo(e.target.value)}>
+            <option value="Todos">Todos los campos</option>
+            {campos.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </MCampoFiltro>
+        <MCampoFiltro label="Variedad">
+          <select className="agri-select" value={variedad} onChange={(e) => setVariedad(e.target.value)}>
+            <option value="Todos">Todas las variedades</option>
+            {variedades.map((v) => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </MCampoFiltro>
+        {admins.length > 1 && (
+          <MCampoFiltro label="Administración">
+            <select className="agri-select" value={admin} onChange={(e) => setAdmin(e.target.value)}>
+              <option value="Todos">Todas las admins</option>
+              {admins.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </MCampoFiltro>
+        )}
+        {estados.length > 1 && (
+          <MCampoFiltro label="Estado">
+            <select className="agri-select" value={estado} onChange={(e) => setEstado(e.target.value)}>
+              <option value="Todos">Todos los estados</option>
+              {estados.map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </MCampoFiltro>
+        )}
+        <MCampoFiltro label="Buscar">
+          <input className="agri-input" placeholder="Campo, lote, variedad…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+        </MCampoFiltro>
+      </MPanelFiltros>
+    </div>
+  );
+
+  // -------------------------------------------------------------------------
+  // Vista completa (la de siempre)
+  // -------------------------------------------------------------------------
+  const vistaCompleta = (
     <div className="agri-shell" ref={pdfRootRef}>
       {!bootLoading && subHeader}
       {bootLoading ? (
@@ -1213,6 +1360,17 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
       )}
     </div>
   );
+
+  // En el celular, con datos cargados: el resumen (y la vista completa fuera de la pantalla sólo mientras se genera un PDF)
+  if (modoMovil.resumen && !bootLoading && meta && rows.length > 0) {
+    return (
+      <>
+        {vistaMovil}
+        <LienzoPdf activo={pdfMovil.generando}>{vistaCompleta}</LienzoPdf>
+      </>
+    );
+  }
+  return vistaCompleta;
 }
 
 // Botón "Expandir todo / Colapsar todo" de las tablas por campo

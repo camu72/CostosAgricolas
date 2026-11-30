@@ -10,6 +10,7 @@ import DashboardCostos from "./DashboardCostos.jsx";
 import { NOMBRE_APP, SUBTITULO_APP, TITULO_APP, LOGO_DATA_URL } from "./marca.js";
 import { PdfMenu, generarPDF, filaGrupo, filaTotal, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
+import { ESTILOS_MOVIL, MAvisoCompleto } from "./movil.jsx";
 import {
   BarChart, Bar, LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, Cell, Legend, LabelList,
@@ -230,7 +231,7 @@ function ClienteDashboard({ slug, user, rol }) {
           )}
         </div>
         <div className="agri-title agri-serif">{clienteNombre || slug}</div>
-        <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+        <div className="agri-tabs" style={{ display: "flex", gap: 6, marginTop: 8 }}>
           {DASHBOARDS.map((d) => (
             <button key={d.key} className="agri-chip" data-active={dashKey === d.key} onClick={() => navTo(d.key)}>
               {d.label}
@@ -239,8 +240,8 @@ function ClienteDashboard({ slug, user, rol }) {
         </div>
       </div>
       {encabezado && (
-        <div style={{ textAlign: "right", maxWidth: 560, marginLeft: "auto" }}>
-          {encabezado.titulo && <div className="agri-serif" style={{ fontSize: 20, fontWeight: 600, lineHeight: 1.2 }}>{encabezado.titulo}</div>}
+        <div className="agri-encabezado" style={{ textAlign: "right", maxWidth: 560, marginLeft: "auto" }}>
+          {encabezado.titulo && <div className="agri-serif agri-encabezado-titulo" style={{ fontSize: 20, fontWeight: 600, lineHeight: 1.2 }}>{encabezado.titulo}</div>}
           {encabezado.detalle && <div style={{ fontSize: 12, color: "var(--ink-soft)", marginTop: 4, whiteSpace: "pre-line" }}>{encabezado.detalle}</div>}
         </div>
       )}
@@ -250,6 +251,8 @@ function ClienteDashboard({ slug, user, rol }) {
   return (
     <div className="agri-shell">
       {masterhead}
+      {/* En el celular, con el tablero completo elegido: barra para volver al resumen */}
+      <MAvisoCompleto />
       {dashKey === "produccion"
         ? <DashboardProduccion slug={slug} isAdmin={isAdmin} cloudDb={cloudDb} clienteNombre={clienteNombre} onLogout={cloudAuth ? () => signOut(cloudAuth) : null} />
         : dashKey === "cultivos"
@@ -748,7 +751,7 @@ export default function App() {
 
   return (
     <div className="agri-root">
-      <style>{AGRI_STYLES}</style>
+      <style>{AGRI_STYLES + ESTILOS_MOVIL}</style>
       {content}
     </div>
   );

@@ -4,6 +4,7 @@ import { ref, onValue, set as dbSet } from "firebase/database";
 import { CLOUD_CLIENTS_BASE } from "./firebaseConfig.js";
 import { PdfMenu, generarPDF, filaGrupo, filaTotal, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, leerCultivos, mapaColoresCultivos, colorDeCultivo, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
+import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MSegmento, MChips, MKpis, MKpi, MTarjeta, MBarras, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
 import {
   BarChart, Bar, LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, Cell, Legend, LabelList,
@@ -1231,7 +1232,182 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
   const hayFiltrosActivos = cultivo !== "Todos" || campo !== "Todos" || lote !== "Todos" || administracion !== "Todos" || tipoDet !== "Todos" || tipoItem !== "Todos" || desde || hasta || search;
 
   // -------------------------------------------------------------------------
-  return (
+  // Vista para celular (resumen). Usa los mismos valores de la vista completa (kpis, labKpis,
+  // labPorTipo, contratistas, costoHaPorCultivo, itemsSummary, loteAgg) y las mismas funciones
+  // (trabajosLabores, insumosAplicados, costoPorRubroLote). El PDF sale de la vista completa.
+  // -------------------------------------------------------------------------
+  const modoMovil = useModoMovil();
+  const pdfMovil = usePdfMovil(exportarPDF);
+  const [filtrosMovil, setFiltrosMovil] = useState(false);
+  const nFiltrosMovil = [campo, lote, administracion, tipoDet, tipoItem].filter((v) => v !== "Todos").length + (desde || hasta ? 1 : 0) + (search.trim() ? 1 : 0);
+  const variosCampos = kpis.campos > 1;
+  const nombreLote = (e) => `${variosCampos ? `${e.campo} · ` : ""}Lote ${e.lote}`;
+  const filasDeLote = (e) => filtered.filter((r) => r["Campo"] === e.campo && r["Lote"] === e.lote && r["Cultivo"] === e.cultivo && r["Variedad"] === e.variedad);
+  // Gasto por rubro: suma de "Precios y consumo por ítem" (itemsSummary) por rubro
+  const gastoPorRubro = useMemo(() => {
+    const m = new Map();
+    itemsSummary.forEach((e) => {
+      if (!m.has(e.rubro)) m.set(e.rubro, { rubro: e.rubro, tipoDet: e.tipoDet, costo: 0 });
+      m.get(e.rubro).costo += e.costo;
+    });
+    return Array.from(m.values()).filter((e) => e.costo > 0).sort((a, b) => b.costo - a.costo);
+  }, [itemsSummary]);
+
+  const movilLabores = (
+    <>
+      <MKpis>
+        <MKpi label="Labores realizadas" valor={fmtNum(labKpis.labores)}
+          sub={labKpis.ultima ? `Última: ${fmtDate(labKpis.ultima.fecha)} · ${labKpis.ultima.labor}` : undefined} />
+        <MKpi label="Hectáreas trabajadas" valor={`${fmtNum(labKpis.ha)} ha`}
+          sub={textoOtras(labKpis.otras) ? `además ${textoOtras(labKpis.otras)}` : `Superficie: ${fmtNum(kpis.superficie)} ha`} />
+        <MKpi label="Insumos aplicados" valor={fmtNum(labKpis.insumos)} sub="productos distintos" />
+        <MKpi label="Contratistas" valor={fmtNum(labKpis.contratistas)} sub={`${kpis.campos} ${kpis.campos === 1 ? "campo" : "campos"} · ${kpis.lotes} lotes`} />
+      </MKpis>
+      <MTarjeta titulo="Hectáreas trabajadas por labor" sub="Las 10 labores con más hectáreas">
+        <MBarras vacio="Sin labores con hectáreas" items={labPorTipo.map((e) => ({
+          key: e.name, label: e.name, valor: e._total, texto: `${fmtNum(e._total)} ha`, detalle: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"}`,
+        }))} />
+      </MTarjeta>
+      <MTarjeta titulo="Hectáreas por contratista" sub="Incluye las labores propias">
+        <MBarras vacio="Sin contratistas" items={contratistas.slice(0, 8).map((e) => ({
+          key: e.contratista, label: e.contratista, valor: e.ha, texto: `${fmtNum(e.ha)} ha`, color: "#B8842E",
+          detalle: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"} · ${fmtNum(e.lotes)} ${e.lotes === 1 ? "lote" : "lotes"}${e.ultima ? ` · última ${fmtDate(e.ultima)}` : ""}`,
+        }))} />
+      </MTarjeta>
+      <MTarjeta titulo="Lotes" sub="Ordenados por la última labor. Tocá un lote para ver sus labores.">
+        <MLista limite={15} textoMas="Ver todos los lotes"
+          items={[...loteAgg].sort((a, b) => (b.ultima || "").localeCompare(a.ultima || "")).map((e, i) => ({
+            key: `${e.campo}|${e.lote}|${e.cultivo}|${e.variedad}`, titulo: nombreLote(e), color: cultivoColor(e.cultivo, i),
+            sub: `${e.cultivo}${e.variedad ? ` · ${e.variedad}` : ""} · ${fmtNum(e.ha, 1)} ha`,
+            valor: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"}`, valorSub: e.ultima ? `última ${fmtDate(e.ultima)}` : undefined,
+            contenido: () => {
+              const rs = filasDeLote(e);
+              const labs = trabajosLabores(rs).sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
+              const ins = insumosAplicados(rs);
+              return (
+                <>
+                  <MFilas filas={labs.map((t) => [`${fmtDate(t.fecha)} · ${t.labor}`, `${fmtNum(t.cant, 1)} ${t.unidad}`, t.contratista])} />
+                  {ins.length > 0 && (
+                    <>
+                      <div className="mv-item-sub" style={{ fontWeight: 600, margin: "8px 0 2px" }}>Insumos aplicados (dosis promedio)</div>
+                      <MFilas filas={ins.map((x) => [x.concepto, x.dosis === null ? `${fmtNum(x.cant, 1)} ${x.unid}` : `${fmtDosis(x.dosis)} ${x.unid}/ha`])} />
+                    </>
+                  )}
+                </>
+              );
+            },
+          }))} />
+      </MTarjeta>
+    </>
+  );
+
+  const movilCostos = (
+    <>
+      <MKpis>
+        <MKpi label="Gasto total" valor={fmtUSD(kpis.gasto)} sub={kpis.sinPrecio > 0 ? `${fmtNum(kpis.sinPrecio)} ítems sin precio cargado` : undefined} />
+        <MKpi label="Costo por hectárea" valor={fmtUSD2(kpis.costoPorHa)} sub={`Superficie: ${fmtNum(kpis.superficie)} ha`} />
+        {kpis.habilitacion && (
+          <MKpi label="Habilitación" valor={fmtUSD(kpis.habilitacion.gasto)}
+            sub={`${fmtNum(kpis.habilitacion.ha)} ha${kpis.habilitacion.ha > 0 ? ` · ${fmtUSD2(kpis.habilitacion.gasto / kpis.habilitacion.ha)}/ha` : ""}`} />
+        )}
+        <MKpi label="Campos · Lotes" valor={`${kpis.campos} · ${kpis.lotes}`} sub={`${kpis.cultivos} ${kpis.cultivos === 1 ? "cultivo" : "cultivos"}`} />
+      </MKpis>
+      <MTarjeta titulo="Costo por hectárea por cultivo" sub="Habilitación aparte, al final">
+        <MBarras vacio="Sin superficie" items={costoHaPorCultivo.map((e, i) => ({
+          key: e.name, label: e.name, valor: e.costoHa, texto: `${fmtUSD2(e.costoHa)}/ha`, color: cultivoColor(e.name, i),
+          detalle: `${fmtNum(e.ha)} ha · ${fmtUSD(e.value)} · insumos ${fmtUSD2(e.insumosHa)}/ha · servicios ${fmtUSD2(e.serviciosHa)}/ha`,
+        }))} />
+      </MTarjeta>
+      <MTarjeta titulo="Gasto por rubro" sub="Los 8 rubros con más gasto">
+        <MBarras vacio="Sin gastos con precio" items={gastoPorRubro.slice(0, 8).map((e) => ({
+          key: e.rubro, label: e.rubro, valor: e.costo, texto: fmtUSD(e.costo), color: e.tipoDet === "SERVICIOS" ? "#B8842E" : "#4B6B3A",
+          detalle: `${kpis.superficie > 0 ? `${fmtUSD2(e.costo / kpis.superficie)}/ha · ` : ""}${e.tipoDet === "SERVICIOS" ? "servicio" : e.tipoDet === "INSUMOS" ? "insumo" : ""}`,
+        }))} />
+      </MTarjeta>
+      <MTarjeta titulo="Lotes" sub="Ordenados por costo por hectárea. Tocá un lote para ver sus rubros.">
+        <MLista limite={15} textoMas="Ver todos los lotes"
+          items={[...loteAgg].sort((a, b) => b.costoHa - a.costoHa).map((e, i) => ({
+            key: `${e.campo}|${e.lote}|${e.cultivo}|${e.variedad}`, titulo: nombreLote(e), color: cultivoColor(e.cultivo, i),
+            sub: `${e.cultivo}${e.variedad ? ` · ${e.variedad}` : ""} · ${fmtNum(e.ha, 1)} ha`,
+            valor: `${fmtUSD2(e.costoHa)}/ha`, valorSub: fmtUSD(e.total), pct: (e.costoHa / maxCostoHa) * 100, colorPct: "var(--teal)",
+            contenido: () => (
+              <>
+                <MFilas filas={[
+                  ["Insumos", fmtUSD(e.insumos)], ["Servicios", fmtUSD(e.servicios)], ["Total", fmtUSD(e.total)],
+                  e.sinPrecio > 0 ? ["Ítems sin precio", fmtNum(e.sinPrecio)] : null,
+                ]} />
+                <div className="mv-item-sub" style={{ fontWeight: 600, margin: "8px 0 2px" }}>Por rubro</div>
+                <MFilas filas={costoPorRubroLote(filasDeLote(e)).filter((x) => x.value > 0).map((x) => [x.name, `${fmtUSD(x.value)}${e.ha > 0 ? ` · ${fmtUSD2(x.value / e.ha)}/ha` : ""}`])} />
+              </>
+            ),
+          }))} />
+      </MTarjeta>
+    </>
+  );
+
+  const vistaMovil = (
+    <div className="mv">
+      <MCabecera key={vista} meta={meta} modosPdf={modosPdfMovil(L ? MODOS_PDF_LABORES : MODOS_PDF_COSTOS)} onPdf={pdfMovil.pedir}
+        filtrosActivos={nFiltrosMovil} onFiltros={() => setFiltrosMovil(true)} />
+      <MSegmento opciones={[["labores", "Labores"], ["costos", "Costos"]]} valor={vista} onChange={setVista} />
+      {!L && pctConPrecio < 100 && (
+        <div className="mv-nota" style={{ color: pctConPrecio < 80 ? "var(--rust)" : undefined }}>{pctConPrecio} % de los ítems con precio cargado</div>
+      )}
+      <MChips valor={cultivo} onChange={setCultivo} opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c])]} />
+      {filtered.length === 0
+        ? <div className="agri-card mv-vacio">Ningún registro coincide con los filtros.</div>
+        : L ? movilLabores : movilCostos}
+      <MVerCompleto detalle={L ? "Comparativo por lote, insumos aplicados con dosis, contratistas, detalle de movimientos y control de datos." : "Comparativo por lote, precios por ítem, detalle de movimientos y control de datos."} />
+      <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
+        onLimpiar={() => { setCampo("Todos"); setLote("Todos"); setAdministracion("Todos"); setTipoDet("Todos"); setTipoItem("Todos"); setDesde(""); setHasta(""); setSearch(""); }}>
+        <MCampoFiltro label="Campo">
+          <select className="agri-select" value={campo} onChange={(e) => setCampo(e.target.value)}>
+            <option value="Todos">Todos los campos</option>
+            {campos.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </MCampoFiltro>
+        <MCampoFiltro label="Lote">
+          <select className="agri-select" value={lote} onChange={(e) => setLote(e.target.value)}>
+            <option value="Todos">Todos los lotes</option>
+            {loteOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </MCampoFiltro>
+        {administraciones.length > 1 && (
+          <MCampoFiltro label="Administración">
+            <select className="agri-select" value={administracion} onChange={(e) => setAdministracion(e.target.value)}>
+              <option value="Todos">Todas las administraciones</option>
+              {administraciones.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </MCampoFiltro>
+        )}
+        <MCampoFiltro label="Insumos o servicios">
+          <select className="agri-select" value={tipoDet} onChange={(e) => setTipoDet(e.target.value)}>
+            <option value="Todos">Insumos y servicios</option>
+            <option value="INSUMOS">Solo insumos</option>
+            <option value="SERVICIOS">Solo servicios</option>
+          </select>
+        </MCampoFiltro>
+        <MCampoFiltro label="Rubro">
+          <select className="agri-select" value={tipoItem} onChange={(e) => setTipoItem(e.target.value)}>
+            <option value="Todos">Todos los rubros</option>
+            {tipoItems.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </MCampoFiltro>
+        <div style={{ display: "flex", gap: 8 }}>
+          <MCampoFiltro label="Desde"><input className="agri-input" type="date" value={desde} onChange={(e) => setDesde(e.target.value)} /></MCampoFiltro>
+          <MCampoFiltro label="Hasta"><input className="agri-input" type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
+        </div>
+        <MCampoFiltro label="Buscar">
+          <input className="agri-input" placeholder="Concepto, lote, labor…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </MCampoFiltro>
+      </MPanelFiltros>
+    </div>
+  );
+
+  // -------------------------------------------------------------------------
+  // Vista completa (la de siempre)
+  // -------------------------------------------------------------------------
+  const vistaCompleta = (
     <div ref={pdfRootRef}>
       {/* Sub-header de costos: datos y controles de carga */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
@@ -2103,4 +2279,15 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
         )}
     </div>
   );
+
+  // En el celular, con datos cargados: el resumen (y la vista completa fuera de la pantalla sólo mientras se genera un PDF)
+  if (modoMovil.resumen && !bootLoading && meta && rows.length > 0) {
+    return (
+      <>
+        {vistaMovil}
+        <LienzoPdf activo={pdfMovil.generando}>{vistaCompleta}</LienzoPdf>
+      </>
+    );
+  }
+  return vistaCompleta;
 }

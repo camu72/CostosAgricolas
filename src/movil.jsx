@@ -1,0 +1,396 @@
+import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
+import { SlidersHorizontal, X, ChevronDown, ChevronRight, Maximize2 } from "lucide-react";
+import { PdfMenu } from "./pdfExport.jsx";
+
+// ---------------------------------------------------------------------------
+// Vista para celular (30/11/2026).
+// Decisiones del usuario:
+//   - se activa sola según el ancho de la pantalla (menos de ANCHO_MOVIL px);
+//   - desde el celular se puede pasar al tablero completo (y volver al resumen);
+//   - el PDF también se descarga desde el celular;
+//   - el portal de perfiles no entra en esta etapa.
+// La vista resumen NO calcula nada: cada dashboard le pasa los mismos valores que usa su
+// vista completa (filtros, totales, listas), así los números son siempre los mismos.
+// El PDF se arma con la vista completa, que se dibuja fuera de la pantalla mientras se genera,
+// así el archivo sale igual que desde la computadora.
+// ---------------------------------------------------------------------------
+export const ANCHO_MOVIL = 768;
+const CONSULTA = `(max-width: ${ANCHO_MOVIL - 1}px)`;
+const CLAVE_COMPLETO = "gorrion-ver-completo";
+
+// Estado compartido "ver el tablero completo": lo usan App.jsx (barra para volver al resumen)
+// y los tres dashboards. Se guarda en sessionStorage, así se mantiene al cambiar de pestaña.
+const oyentes = new Set();
+let verCompletoActual = (() => { try { return sessionStorage.getItem(CLAVE_COMPLETO) === "1"; } catch (e) { return false; } })();
+const avisar = () => oyentes.forEach((f) => f());
+function setVerCompleto(v) {
+  verCompletoActual = !!v;
+  try { if (v) sessionStorage.setItem(CLAVE_COMPLETO, "1"); else sessionStorage.removeItem(CLAVE_COMPLETO); } catch (e) {}
+  avisar();
+  try { window.scrollTo(0, 0); } catch (e) {}
+}
+function suscribir(f) {
+  oyentes.add(f);
+  const mq = typeof window !== "undefined" && window.matchMedia ? window.matchMedia(CONSULTA) : null;
+  if (mq) { if (mq.addEventListener) mq.addEventListener("change", f); else mq.addListener(f); }
+  return () => {
+    oyentes.delete(f);
+    if (mq) { if (mq.removeEventListener) mq.removeEventListener("change", f); else mq.removeListener(f); }
+  };
+}
+const esMovilAhora = () => typeof window !== "undefined" && !!window.matchMedia && window.matchMedia(CONSULTA).matches;
+
+export function useModoMovil() {
+  const esMovil = useSyncExternalStore(suscribir, esMovilAhora, () => false);
+  const verCompleto = useSyncExternalStore(suscribir, () => verCompletoActual, () => false);
+  return { esMovil, verCompleto, resumen: esMovil && !verCompleto, setVerCompleto };
+}
+
+// PDF desde el celular: pide dibujar la vista completa fuera de la pantalla, espera a que los
+// gráficos tomen su tamaño y recién ahí llama al exportarPDF del dashboard (el de siempre).
+export function usePdfMovil(exportar) {
+  const [pedido, setPedido] = useState(null);
+  const exportarRef = useRef(exportar);
+  exportarRef.current = exportar;
+  const pedir = useCallback((modo, opciones) => new Promise((resolve, reject) => setPedido({ modo, opciones, resolve, reject })), []);
+  useEffect(() => {
+    if (!pedido) return undefined;
+    const t = setTimeout(async () => {
+      try { await exportarRef.current(pedido.modo, pedido.opciones); pedido.resolve(); }
+      catch (e) { pedido.reject(e); }
+      finally { setPedido(null); }
+    }, 900);
+    return () => clearTimeout(t);
+  }, [pedido]);
+  return { pedir, generando: !!pedido };
+}
+
+// Contenedor de la vista completa mientras se genera el PDF: ancho de computadora, detrás de la página
+export function LienzoPdf({ activo, children }) {
+  if (!activo) return null;
+  return (
+    <>
+      <div className="mv-lienzo" aria-hidden="true">{children}</div>
+      <div className="mv-overlay"><div className="mv-overlay-caja">Generando el PDF…</div></div>
+    </>
+  );
+}
+
+// Los modos del PDF en el celular: todos menos "Lo que se ve en pantalla" (en el celular se ve otra cosa)
+export const modosPdfMovil = (modos) => modos.filter((m) => m.key !== "pantalla");
+
+// ---------------------------------------------------------------------------
+// Piezas de la vista resumen
+// ---------------------------------------------------------------------------
+const fmtActualizado = (iso) => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || isNaN(d)) return "";
+  return d.toLocaleString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+};
+
+// Línea de datos + botones Filtros y PDF
+export function MCabecera({ meta, nota, modosPdf, onPdf, filtrosActivos, onFiltros }) {
+  return (
+    <div className="mv-cabecera">
+      <div className="mv-cabecera-datos">
+        {meta?.updatedAt ? <>Actualizado {fmtActualizado(meta.updatedAt)}</> : "Datos cargados"}
+        {nota ? <> · {nota}</> : null}
+      </div>
+      <div className="mv-cabecera-botones">
+        <button className="agri-btn agri-btn-outline mv-btn-filtros" onClick={onFiltros} data-activo={filtrosActivos > 0}>
+          <SlidersHorizontal size={14} /> Filtros{filtrosActivos > 0 ? ` (${filtrosActivos})` : ""}
+        </button>
+        <PdfMenu onExport={onPdf} modos={modosPdf} />
+      </div>
+    </div>
+  );
+}
+
+// Selector de dos o tres opciones a todo el ancho (Siembra | Cosecha, Labores | Costos, Neto O. | Neto D.)
+export function MSegmento({ opciones, valor, onChange, chico = false }) {
+  return (
+    <div className="mv-segmento" data-chico={chico}>
+      {opciones.map(([k, l]) => (
+        <button key={k} data-activo={valor === k} onClick={() => onChange(k)}>{l}</button>
+      ))}
+    </div>
+  );
+}
+
+// Chips de cultivo con desplazamiento lateral
+export function MChips({ opciones, valor, onChange }) {
+  return (
+    <div className="mv-chips">
+      {opciones.map(([k, l]) => (
+        <button key={k} className="agri-chip" data-active={valor === k} onClick={() => onChange(k)}>{l}</button>
+      ))}
+    </div>
+  );
+}
+
+export const MKpis = ({ children }) => <div className="mv-kpis">{children}</div>;
+
+// Indicador: "ancho" ocupa las dos columnas; "barra" = porcentaje (0-100) con color opcional
+export function MKpi({ label, valor, sub, barra, colorBarra, ancho = false, children }) {
+  return (
+    <div className="agri-card mv-kpi" data-ancho={ancho}>
+      <div className="agri-kpi-label">{label}</div>
+      {valor !== undefined && <div className="mv-kpi-valor">{valor}</div>}
+      {barra !== undefined && (
+        <div className="mv-barra-fondo" style={{ marginTop: 6 }}>
+          <div style={{ width: `${Math.max(0, Math.min(100, barra))}%`, background: colorBarra || "var(--green)" }} />
+        </div>
+      )}
+      {children}
+      {sub && <div className="mv-kpi-sub">{sub}</div>}
+    </div>
+  );
+}
+
+export function MTarjeta({ titulo, sub, children, derecha }) {
+  return (
+    <div className="agri-card mv-tarjeta">
+      {(titulo || derecha) && (
+        <div className="mv-tarjeta-titulo">
+          <span>{titulo}</span>
+          {derecha}
+        </div>
+      )}
+      {sub && <div className="mv-tarjeta-sub">{sub}</div>}
+      {children}
+    </div>
+  );
+}
+
+// Barras horizontales livianas (sin gráfico): una fila por ítem, con el valor escrito
+// items: [{ key, label, valor, texto, detalle?, color? }]
+export function MBarras({ items, vacio = "Sin datos", max }) {
+  if (!items.length) return <div className="mv-vacio">{vacio}</div>;
+  const tope = max || Math.max(...items.map((i) => Math.abs(i.valor) || 0), 0) || 1;
+  return (
+    <div className="mv-barras">
+      {items.map((i) => (
+        <div key={i.key || i.label} className="mv-barra-fila">
+          <div className="mv-barra-encabezado">
+            <span className="mv-barra-label">
+              {i.color && <span className="mv-punto" style={{ background: i.color }} />}
+              {i.label}
+            </span>
+            <span className="mv-barra-texto">{i.texto}</span>
+          </div>
+          <div className="mv-barra-fondo">
+            <div style={{ width: `${Math.max(0, Math.min(100, ((Math.abs(i.valor) || 0) / tope) * 100))}%`, background: i.color || "var(--green)" }} />
+          </div>
+          {i.detalle && <div className="mv-barra-detalle">{i.detalle}</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Lista desplegable (Campo → lotes, depósitos, lotes de costos).
+// items: [{ key, titulo, sub?, valor, valorSub?, pct?, colorPct?, contenido?: () => ReactNode }]
+export function MLista({ items, vacio = "Sin datos", limite = 0, textoMas = "Ver todos" }) {
+  // Con un solo ítem desplegable (p. ej. un perfil de un solo campo) se muestra abierto
+  const [abierto, setAbierto] = useState(() => (items.length === 1 && typeof items[0].contenido === "function" ? items[0].key : null));
+  const [todos, setTodos] = useState(false);
+  if (!items.length) return <div className="mv-vacio">{vacio}</div>;
+  const visibles = limite && !todos ? items.slice(0, limite) : items;
+  return (
+    <div className="mv-lista">
+      {visibles.map((it) => {
+        const ab = abierto === it.key;
+        const desplegable = typeof it.contenido === "function";
+        return (
+          <div key={it.key} className="mv-item" data-abierto={ab}>
+            <button className="mv-item-cabeza" onClick={() => desplegable && setAbierto(ab ? null : it.key)} style={{ cursor: desplegable ? "pointer" : "default" }}>
+              {desplegable && <span className="mv-item-flecha">{ab ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>}
+              <span className="mv-item-texto">
+                <span className="mv-item-titulo">
+                  {it.color && <span className="mv-punto" style={{ background: it.color }} />}
+                  {it.titulo}
+                </span>
+                {it.sub && <span className="mv-item-sub">{it.sub}</span>}
+              </span>
+              <span className="mv-item-valor">
+                <span>{it.valor}</span>
+                {it.valorSub && <span className="mv-item-sub" style={{ textAlign: "right" }}>{it.valorSub}</span>}
+              </span>
+            </button>
+            {it.pct !== undefined && it.pct !== null && (
+              <div className="mv-barra-fondo mv-item-barra" style={desplegable ? undefined : { marginLeft: 0 }}>
+                <div style={{ width: `${Math.max(0, Math.min(100, it.pct))}%`, background: it.colorPct || (it.pct >= 99.5 ? "var(--green)" : "var(--gold)") }} />
+              </div>
+            )}
+            {ab && <div className="mv-item-cuerpo">{it.contenido()}</div>}
+          </div>
+        );
+      })}
+      {limite > 0 && items.length > limite && (
+        <button className="mv-mas" onClick={() => setTodos((v) => !v)}>
+          {todos ? "Ver menos" : `${textoMas} (${items.length})`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Filas simples "etiqueta … valor" dentro de un ítem desplegado
+export function MFilas({ filas }) {
+  return (
+    <div className="mv-filas">
+      {filas.filter(Boolean).map(([l, v, extra], i) => (
+        <div key={i} className="mv-fila">
+          <span>{l}{extra && <span className="mv-item-sub" style={{ display: "block" }}>{extra}</span>}</span>
+          <span>{v}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Panel de filtros que sube desde abajo
+export function MPanelFiltros({ abierto, onCerrar, onLimpiar, hayFiltros, children }) {
+  useEffect(() => {
+    if (!abierto) return undefined;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = prev; };
+  }, [abierto]);
+  if (!abierto) return null;
+  return (
+    <div className="mv-hoja-fondo" onClick={onCerrar}>
+      <div className="mv-hoja" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Filtros">
+        <div className="mv-hoja-titulo">
+          <span>Filtros</span>
+          <button className="agri-btn agri-btn-outline" style={{ padding: "4px 8px" }} onClick={onCerrar} aria-label="Cerrar"><X size={14} /></button>
+        </div>
+        <div className="mv-hoja-cuerpo">{children}</div>
+        <div className="mv-hoja-pie">
+          <button className="agri-btn agri-btn-outline" disabled={!hayFiltros} onClick={onLimpiar} style={{ opacity: hayFiltros ? 1 : 0.5 }}>Limpiar</button>
+          <button className="agri-btn" onClick={onCerrar} style={{ flex: 1, justifyContent: "center" }}>Ver resultados</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function MCampoFiltro({ label, children }) {
+  return (
+    <label className="mv-campo-filtro">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+// Botón al pie del resumen: pasa al tablero completo
+export function MVerCompleto({ detalle }) {
+  const { setVerCompleto } = useModoMovil();
+  return (
+    <div className="mv-completo">
+      <button className="agri-btn agri-btn-outline" onClick={() => setVerCompleto(true)}>
+        <Maximize2 size={14} /> Ver tablero completo
+      </button>
+      {detalle && <div className="mv-kpi-sub" style={{ textAlign: "center" }}>{detalle}</div>}
+    </div>
+  );
+}
+
+// Barra que se ve en el celular cuando se eligió el tablero completo (la muestra App.jsx)
+export function MAvisoCompleto() {
+  const { esMovil, verCompleto, setVerCompleto } = useModoMovil();
+  if (!esMovil || !verCompleto) return null;
+  return (
+    <div className="mv-aviso-completo">
+      <span>Estás viendo el tablero completo</span>
+      <button className="agri-btn" onClick={() => setVerCompleto(false)}>Ver resumen</button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Estilos de la vista para celular (se suman a los de App.jsx)
+// ---------------------------------------------------------------------------
+export const ESTILOS_MOVIL = `
+  .mv { display: flex; flex-direction: column; gap: 12px; padding-bottom: 8px; }
+  .mv-cabecera { display: flex; flex-direction: column; gap: 8px; }
+  .mv-cabecera-datos { font-size: 12px; color: var(--ink-soft); }
+  .mv-cabecera-botones { display: flex; gap: 8px; }
+  .mv-cabecera-botones > .agri-btn, .mv-cabecera-botones > div { flex: 1; }
+  .mv-cabecera-botones > div > .agri-btn { width: 100%; justify-content: center; }
+  .mv-btn-filtros { justify-content: center; }
+  .mv-btn-filtros[data-activo="true"] { border-color: var(--green); color: var(--green); }
+  .mv-segmento { display: flex; border: 1px solid var(--ink); border-radius: 7px; overflow: hidden; }
+  .mv-segmento button { flex: 1; border: none; padding: 9px 6px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; background: transparent; color: var(--ink); }
+  .mv-segmento button[data-activo="true"] { background: var(--ink); color: var(--paper); }
+  .mv-segmento[data-chico="true"] button { padding: 6px; font-size: 13px; }
+  .mv-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; margin: 0 -10px; padding-left: 10px; padding-right: 10px; scrollbar-width: none; }
+  .mv-chips::-webkit-scrollbar { display: none; }
+  .mv-chips .agri-chip { white-space: nowrap; flex: 0 0 auto; }
+  .mv-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .mv-kpi { padding: 11px 12px; min-width: 0; }
+  .mv-kpi[data-ancho="true"] { grid-column: 1 / -1; }
+  .mv-kpi-valor { font-size: 21px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .mv-kpi-sub { font-size: 11.5px; color: var(--ink-soft); margin-top: 4px; line-height: 1.35; }
+  .mv-tarjeta { padding: 14px 12px; }
+  .mv-tarjeta-titulo { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 600; }
+  .mv-tarjeta-sub { font-size: 11.5px; color: var(--ink-soft); margin-top: 2px; }
+  .mv-tarjeta > .mv-barras, .mv-tarjeta > .mv-lista, .mv-tarjeta > .mv-vacio { margin-top: 10px; }
+  .mv-barras { display: flex; flex-direction: column; gap: 10px; }
+  .mv-barra-encabezado { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; margin-bottom: 4px; }
+  .mv-barra-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mv-barra-texto { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mv-barra-detalle { font-size: 11.5px; color: var(--ink-soft); margin-top: 3px; }
+  .mv-barra-fondo { height: 7px; background: var(--line); border-radius: 4px; overflow: hidden; display: flex; }
+  .mv-barra-fondo > div { height: 100%; border-radius: 4px; }
+  .mv-punto { width: 9px; height: 9px; border-radius: 2px; display: inline-block; flex: 0 0 auto; }
+  .mv-lista { display: flex; flex-direction: column; }
+  .mv-item { border-top: 1px solid var(--line); padding: 9px 0; }
+  .mv-item:first-child { border-top: none; }
+  .mv-item-cabeza { display: flex; align-items: flex-start; gap: 6px; width: 100%; background: none; border: none; padding: 0; font: inherit; color: var(--ink); text-align: left; }
+  .mv-item-flecha { color: var(--ink-soft); padding-top: 1px; flex: 0 0 auto; }
+  .mv-item-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .mv-item-titulo { font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+  .mv-item-sub { font-size: 11.5px; color: var(--ink-soft); font-weight: 400; margin-top: 1px; }
+  .mv-item-valor { display: flex; flex-direction: column; align-items: flex-end; font-size: 14px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mv-item-barra { margin: 6px 0 0 21px; height: 5px; }
+  .mv-item-cuerpo { margin: 8px 0 2px 21px; padding: 8px 10px; background: var(--paper); border-radius: 6px; }
+  .mv-item-cuerpo .mv-item { padding: 7px 0; }
+  .mv-item-cuerpo .mv-item-titulo { font-size: 13px; }
+  .mv-item-cuerpo .mv-item-valor { font-size: 13px; }
+  .mv-filas { display: flex; flex-direction: column; }
+  .mv-fila { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 5px 0; border-top: 1px solid var(--line); }
+  .mv-fila:first-child { border-top: none; }
+  .mv-fila > span:last-child { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mv-mas { margin-top: 6px; background: none; border: none; color: var(--teal); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 0; cursor: pointer; }
+  .mv-vacio { font-size: 13px; color: var(--ink-soft); padding: 14px 0; text-align: center; }
+  .mv-nota { font-size: 11.5px; color: var(--ink-soft); line-height: 1.4; }
+  .mv-completo { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 6px; }
+  .mv-completo .agri-btn { justify-content: center; padding: 11px 14px; }
+  .mv-hoja-fondo { position: fixed; inset: 0; background: rgba(43,33,24,0.38); z-index: 60; display: flex; align-items: flex-end; }
+  .mv-hoja { background: var(--paper-raised); width: 100%; max-height: 86vh; border-radius: 14px 14px 0 0; display: flex; flex-direction: column; box-shadow: 0 -6px 24px rgba(43,33,24,0.18); }
+  .mv-hoja-titulo { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px 8px; font-size: 16px; font-weight: 700; }
+  .mv-hoja-cuerpo { padding: 4px 16px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .mv-hoja-pie { display: flex; gap: 8px; padding: 10px 16px 16px; border-top: 1px solid var(--line); }
+  .mv-hoja-pie .agri-btn { padding: 11px 14px; }
+  .mv-campo-filtro { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-soft); font-weight: 600; }
+  .mv-campo-filtro .agri-select, .mv-campo-filtro .agri-input { width: 100%; font-size: 15px; padding: 10px; }
+  .mv-aviso-completo { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--paper-raised); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; font-size: 12.5px; color: var(--ink-soft); }
+  .mv-aviso-completo .agri-btn { padding: 6px 10px; white-space: nowrap; }
+  .mv-lienzo { position: fixed; top: 0; left: 0; width: 1180px; z-index: -1; pointer-events: none; }
+  .mv-lienzo .agri-kpi-value { font-size: 20px; }
+  .mv-overlay { position: fixed; inset: 0; z-index: 70; background: rgba(246,241,226,0.92); display: flex; align-items: center; justify-content: center; }
+  .mv-overlay-caja { background: var(--paper-raised); border: 1px solid var(--line); border-radius: 8px; padding: 16px 22px; font-size: 14px; font-weight: 600; box-shadow: 0 6px 18px rgba(43,33,24,0.14); }
+
+  /* Cabecera de la vista de un perfil en pantallas angostas */
+  @media (max-width: ${ANCHO_MOVIL - 1}px) {
+    .agri-root { padding: 12px 10px 40px; }
+    .agri-masthead { flex-direction: column; align-items: stretch; gap: 8px; padding-bottom: 10px; margin-bottom: 14px; }
+    .agri-encabezado { text-align: left !important; margin-left: 0 !important; max-width: none !important; }
+    .agri-encabezado-titulo { font-size: 16px !important; }
+    .agri-tabs { overflow-x: auto; flex-wrap: nowrap !important; margin-left: -10px; margin-right: -10px; padding: 0 10px 2px; scrollbar-width: none; }
+    .agri-tabs::-webkit-scrollbar { display: none; }
+    .agri-tabs .agri-chip { white-space: nowrap; flex: 0 0 auto; }
+  }
+`;
