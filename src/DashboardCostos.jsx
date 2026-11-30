@@ -1348,16 +1348,7 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
   const vistaMovil = (
     <div className="mv">
       <MCabecera key={vista} meta={meta} modosPdf={modosPdfMovil(L ? MODOS_PDF_LABORES : MODOS_PDF_COSTOS)} onPdf={pdfMovil.pedir}
-        filtrosActivos={nFiltrosMovil} onFiltros={() => setFiltrosMovil(true)} />
-      <MSegmento opciones={[["labores", "Labores"], ["costos", "Costos"]]} valor={vista} onChange={setVista} />
-      {!L && pctConPrecio < 100 && (
-        <div className="mv-nota" style={{ color: pctConPrecio < 80 ? "var(--rust)" : undefined }}>{pctConPrecio} % de los ítems con precio cargado</div>
-      )}
-      <MChips valor={cultivo} onChange={setCultivo} opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c])]} />
-      {filtered.length === 0
-        ? <div className="agri-card mv-vacio">Ningún registro coincide con los filtros.</div>
-        : L ? movilLabores : movilCostos}
-      <MVerCompleto detalle={L ? "Comparativo por lote, insumos aplicados con dosis, contratistas, detalle de movimientos y control de datos." : "Comparativo por lote, precios por ítem, detalle de movimientos y control de datos."} />
+        filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
       <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
         onLimpiar={() => { setCampo("Todos"); setLote("Todos"); setAdministracion("Todos"); setTipoDet("Todos"); setTipoItem("Todos"); setDesde(""); setHasta(""); setSearch(""); }}>
         <MCampoFiltro label="Campo">
@@ -1366,14 +1357,8 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
             {campos.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </MCampoFiltro>
-        <MCampoFiltro label="Lote">
-          <select className="agri-select" value={lote} onChange={(e) => setLote(e.target.value)}>
-            <option value="Todos">Todos los lotes</option>
-            {loteOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </MCampoFiltro>
         {administraciones.length > 1 && (
-          <MCampoFiltro label="Administración">
+          <MCampoFiltro label="Administración" ancho>
             <select className="agri-select" value={administracion} onChange={(e) => setAdministracion(e.target.value)}>
               <option value="Todos">Todas las administraciones</option>
               {administraciones.map((a) => <option key={a} value={a}>{a}</option>)}
@@ -1387,20 +1372,33 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
             <option value="SERVICIOS">Solo servicios</option>
           </select>
         </MCampoFiltro>
-        <MCampoFiltro label="Rubro">
+        <MCampoFiltro label="Lote" ancho>
+          <select className="agri-select" value={lote} onChange={(e) => setLote(e.target.value)}>
+            <option value="Todos">Todos los lotes</option>
+            {loteOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </MCampoFiltro>
+        <MCampoFiltro label="Rubro" ancho>
           <select className="agri-select" value={tipoItem} onChange={(e) => setTipoItem(e.target.value)}>
             <option value="Todos">Todos los rubros</option>
             {tipoItems.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </MCampoFiltro>
-        <div style={{ display: "flex", gap: 8 }}>
-          <MCampoFiltro label="Desde"><input className="agri-input" type="date" value={desde} onChange={(e) => setDesde(e.target.value)} /></MCampoFiltro>
-          <MCampoFiltro label="Hasta"><input className="agri-input" type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
-        </div>
-        <MCampoFiltro label="Buscar">
+        <MCampoFiltro label="Desde"><input className="agri-input" type="date" value={desde} onChange={(e) => setDesde(e.target.value)} /></MCampoFiltro>
+        <MCampoFiltro label="Hasta"><input className="agri-input" type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
+        <MCampoFiltro label="Buscar" ancho>
           <input className="agri-input" placeholder="Concepto, lote, labor…" value={search} onChange={(e) => setSearch(e.target.value)} />
         </MCampoFiltro>
       </MPanelFiltros>
+      <MSegmento opciones={[["labores", "Labores"], ["costos", "Costos"]]} valor={vista} onChange={setVista} />
+      {!L && pctConPrecio < 100 && (
+        <div className="mv-nota" style={{ color: pctConPrecio < 80 ? "var(--rust)" : undefined }}>{pctConPrecio} % de los ítems con precio cargado</div>
+      )}
+      <MChips valor={cultivo} onChange={setCultivo} opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c])]} />
+      {filtered.length === 0
+        ? <div className="agri-card mv-vacio">Ningún registro coincide con los filtros.</div>
+        : L ? movilLabores : movilCostos}
+      <MVerCompleto detalle={L ? "Comparativo por lote, insumos aplicados con dosis, contratistas, detalle de movimientos y control de datos." : "Comparativo por lote, precios por ítem, detalle de movimientos y control de datos."} />
     </div>
   );
 

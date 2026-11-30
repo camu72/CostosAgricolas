@@ -1230,14 +1230,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
   const vistaMovil = (
     <div className="mv">
       <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF)} onPdf={pdfMovil.pedir}
-        filtrosActivos={nFiltrosMovil} onFiltros={() => setFiltrosMovil(true)} />
-      <MSegmento opciones={[["siembra", "Siembra"], ["cosecha", "Cosecha"]]} valor={vista} onChange={setVista} />
-      <MChips valor={cultivo} onChange={setCultivo}
-        opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c]), ...(haySinCultivo ? [[SIN_CULTIVO, "Sin cultivo"]] : [])]} />
-      {filtered.length === 0
-        ? <div className="agri-card mv-vacio">Ningún registro coincide con los filtros.</div>
-        : vista === "siembra" ? movilSiembra : movilCosecha}
-      <MVerCompleto detalle="Gráficos de avance, tablas por lote con el detalle de cada siembra y exportación a Excel." />
+        filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
       <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
         onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); }}>
         <MCampoFiltro label="Campo">
@@ -1268,10 +1261,17 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
             </select>
           </MCampoFiltro>
         )}
-        <MCampoFiltro label="Buscar">
+        <MCampoFiltro label="Buscar" ancho>
           <input className="agri-input" placeholder="Campo, lote, variedad…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
         </MCampoFiltro>
       </MPanelFiltros>
+      <MSegmento opciones={[["siembra", "Siembra"], ["cosecha", "Cosecha"]]} valor={vista} onChange={setVista} />
+      <MChips valor={cultivo} onChange={setCultivo}
+        opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c]), ...(haySinCultivo ? [[SIN_CULTIVO, "Sin cultivo"]] : [])]} />
+      {filtered.length === 0
+        ? <div className="agri-card mv-vacio">Ningún registro coincide con los filtros.</div>
+        : vista === "siembra" ? movilSiembra : movilCosecha}
+      <MVerCompleto detalle="Gráficos de avance, tablas por lote con el detalle de cada siembra y exportación a Excel." />
     </div>
   );
 

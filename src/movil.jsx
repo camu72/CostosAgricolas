@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
-import { SlidersHorizontal, X, ChevronDown, ChevronRight, Maximize2 } from "lucide-react";
+import { SlidersHorizontal, ChevronDown, ChevronUp, ChevronRight, Maximize2 } from "lucide-react";
 import { PdfMenu } from "./pdfExport.jsx";
 
 // ---------------------------------------------------------------------------
@@ -89,7 +89,7 @@ const fmtActualizado = (iso) => {
 };
 
 // Línea de datos + botones Filtros y PDF
-export function MCabecera({ meta, nota, modosPdf, onPdf, filtrosActivos, onFiltros }) {
+export function MCabecera({ meta, nota, modosPdf, onPdf, filtrosActivos, onFiltros, filtrosAbiertos = false }) {
   return (
     <div className="mv-cabecera">
       <div className="mv-cabecera-datos">
@@ -97,8 +97,9 @@ export function MCabecera({ meta, nota, modosPdf, onPdf, filtrosActivos, onFiltr
         {nota ? <> · {nota}</> : null}
       </div>
       <div className="mv-cabecera-botones">
-        <button className="agri-btn agri-btn-outline mv-btn-filtros" onClick={onFiltros} data-activo={filtrosActivos > 0}>
+        <button className="agri-btn agri-btn-outline mv-btn-filtros" onClick={onFiltros} data-activo={filtrosActivos > 0} data-abierto={filtrosAbiertos} aria-expanded={filtrosAbiertos}>
           <SlidersHorizontal size={14} /> Filtros{filtrosActivos > 0 ? ` (${filtrosActivos})` : ""}
+          {filtrosAbiertos ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
         <PdfMenu onExport={onPdf} modos={modosPdf} />
       </div>
@@ -249,35 +250,26 @@ export function MFilas({ filas }) {
   );
 }
 
-// Panel de filtros que sube desde abajo
+// Panel de filtros plegado debajo del botón "Filtros" (30/11/2026: antes subía desde abajo y
+// en algunos celulares quedaba más ancho que la pantalla). Los filtros se aplican al elegirlos;
+// "Aplicar" pliega el panel.
 export function MPanelFiltros({ abierto, onCerrar, onLimpiar, hayFiltros, children }) {
-  useEffect(() => {
-    if (!abierto) return undefined;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = prev; };
-  }, [abierto]);
   if (!abierto) return null;
   return (
-    <div className="mv-hoja-fondo" onClick={onCerrar}>
-      <div className="mv-hoja" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Filtros">
-        <div className="mv-hoja-titulo">
-          <span>Filtros</span>
-          <button className="agri-btn agri-btn-outline" style={{ padding: "4px 8px" }} onClick={onCerrar} aria-label="Cerrar"><X size={14} /></button>
-        </div>
-        <div className="mv-hoja-cuerpo">{children}</div>
-        <div className="mv-hoja-pie">
-          <button className="agri-btn agri-btn-outline" disabled={!hayFiltros} onClick={onLimpiar} style={{ opacity: hayFiltros ? 1 : 0.5 }}>Limpiar</button>
-          <button className="agri-btn" onClick={onCerrar} style={{ flex: 1, justifyContent: "center" }}>Ver resultados</button>
-        </div>
+    <div className="agri-card mv-filtros" role="region" aria-label="Filtros">
+      <div className="mv-filtros-grilla">{children}</div>
+      <div className="mv-filtros-pie">
+        <button className="agri-btn agri-btn-outline" disabled={!hayFiltros} onClick={onLimpiar} style={{ opacity: hayFiltros ? 1 : 0.5 }}>Limpiar</button>
+        <button className="agri-btn" onClick={onCerrar}>Aplicar</button>
       </div>
     </div>
   );
 }
 
-export function MCampoFiltro({ label, children }) {
+// Un filtro: media fila (dos por renglón) o, con "ancho", el renglón entero
+export function MCampoFiltro({ label, ancho = false, children }) {
   return (
-    <label className="mv-campo-filtro">
+    <label className="mv-campo-filtro" data-ancho={ancho}>
       <span>{label}</span>
       {children}
     </label>
@@ -368,14 +360,19 @@ export const ESTILOS_MOVIL = `
   .mv-nota { font-size: 11.5px; color: var(--ink-soft); line-height: 1.4; }
   .mv-completo { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 6px; }
   .mv-completo .agri-btn { justify-content: center; padding: 11px 14px; }
-  .mv-hoja-fondo { position: fixed; inset: 0; background: rgba(43,33,24,0.38); z-index: 60; display: flex; align-items: flex-end; }
-  .mv-hoja { background: var(--paper-raised); width: 100%; max-height: 86vh; border-radius: 14px 14px 0 0; display: flex; flex-direction: column; box-shadow: 0 -6px 24px rgba(43,33,24,0.18); }
-  .mv-hoja-titulo { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px 8px; font-size: 16px; font-weight: 700; }
-  .mv-hoja-cuerpo { padding: 4px 16px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
-  .mv-hoja-pie { display: flex; gap: 8px; padding: 10px 16px 16px; border-top: 1px solid var(--line); }
-  .mv-hoja-pie .agri-btn { padding: 11px 14px; }
-  .mv-campo-filtro { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-soft); font-weight: 600; }
-  .mv-campo-filtro .agri-select, .mv-campo-filtro .agri-input { width: 100%; font-size: 15px; padding: 10px; }
+  .mv-btn-filtros[data-abierto="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .mv-filtros { padding: 10px; min-width: 0; }
+  .mv-filtros-grilla { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .mv-campo-filtro { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--ink-soft); font-weight: 600; min-width: 0; }
+  .mv-campo-filtro[data-ancho="true"] { grid-column: 1 / -1; }
+  .mv-campo-filtro .agri-select, .mv-campo-filtro .agri-input { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; font-size: 13px; padding: 6px 8px; height: 34px; text-overflow: ellipsis; }
+  .mv-campo-filtro input[type="date"] { padding: 4px 6px; -webkit-appearance: none; appearance: none; }
+  .mv-filtros-pie { display: flex; gap: 8px; margin-top: 10px; }
+  .mv-filtros-pie .agri-btn { flex: 1; justify-content: center; padding: 8px 12px; }
+  /* iPhone: con letra menor a 16px Safari agranda la página al tocar un filtro */
+  @supports (-webkit-touch-callout: none) {
+    .mv-campo-filtro .agri-select, .mv-campo-filtro .agri-input { font-size: 16px; }
+  }
   .mv-aviso-completo { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--paper-raised); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; font-size: 12.5px; color: var(--ink-soft); }
   .mv-aviso-completo .agri-btn { padding: 6px 10px; white-space: nowrap; }
   .mv-lienzo { position: fixed; top: 0; left: 0; width: 1180px; z-index: -1; pointer-events: none; }
@@ -385,7 +382,7 @@ export const ESTILOS_MOVIL = `
 
   /* Cabecera de la vista de un perfil en pantallas angostas */
   @media (max-width: ${ANCHO_MOVIL - 1}px) {
-    .agri-root { padding: 12px 10px 40px; }
+    .agri-root { padding: 12px 10px 40px; overflow-x: hidden; }
     .agri-masthead { flex-direction: column; align-items: stretch; gap: 8px; padding-bottom: 10px; margin-bottom: 14px; }
     .agri-encabezado { text-align: left !important; margin-left: 0 !important; max-width: none !important; }
     .agri-encabezado-titulo { font-size: 16px !important; }

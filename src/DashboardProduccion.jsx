@@ -676,7 +676,34 @@ export default function DashboardProduccion({ slug, isAdmin, cloudDb, onLogout, 
     <div className="mv">
       <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF_PROD)} onPdf={pdfMovil.pedir}
         nota={sinNetoD > 0 ? `${fmtNum(sinNetoD)} ${sinNetoD === 1 ? "fila sin Neto D. usa" : "filas sin Neto D. usan"} Neto O.` : undefined}
-        filtrosActivos={nFiltrosMovil} onFiltros={() => setFiltrosMovil(true)} />
+        filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
+      <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
+        onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setTipoMov("Todos"); }}>
+        <MCampoFiltro label="Campo">
+          <select className="agri-select" value={campo} onChange={(e) => setCampo(e.target.value)}>
+            <option value="Todos">Todos los campos</option>
+            {campos.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </MCampoFiltro>
+        <MCampoFiltro label="Tipo">
+          <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}>
+            <option value="Todos">Cosecha y movimientos</option>
+            <option value="Cosecha">Solo cosecha</option>
+            <option value="Movimiento de grano">Solo movimientos</option>
+          </select>
+        </MCampoFiltro>
+        {admins.length > 1 && (
+          <MCampoFiltro label="Administración" ancho>
+            <select className="agri-select" value={admin} onChange={(e) => setAdmin(e.target.value)}>
+              <option value="Todos">Todas las admins</option>
+              {admins.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </MCampoFiltro>
+        )}
+        <MCampoFiltro label="Buscar" ancho>
+          <input className="agri-input" placeholder="Campo, lote, ODT, dominio…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+        </MCampoFiltro>
+      </MPanelFiltros>
       <MSegmento chico opciones={[["O", "Peso Neto O."], ["D", "Peso Neto D."]]} valor={peso} onChange={setPeso} />
       <MChips valor={cultivo} onChange={setCultivo} opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c])]} />
       {filtered.length === 0 ? (
@@ -726,33 +753,6 @@ export default function DashboardProduccion({ slug, isAdmin, cloudDb, onLogout, 
         </>
       )}
       <MVerCompleto detalle="Gráficos por campo y evolución mensual, detalle de movimientos paginado y exportación a Excel." />
-      <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
-        onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setTipoMov("Todos"); }}>
-        <MCampoFiltro label="Campo">
-          <select className="agri-select" value={campo} onChange={(e) => setCampo(e.target.value)}>
-            <option value="Todos">Todos los campos</option>
-            {campos.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
-        </MCampoFiltro>
-        <MCampoFiltro label="Tipo">
-          <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}>
-            <option value="Todos">Cosecha y movimientos</option>
-            <option value="Cosecha">Solo cosecha</option>
-            <option value="Movimiento de grano">Solo movimientos</option>
-          </select>
-        </MCampoFiltro>
-        {admins.length > 1 && (
-          <MCampoFiltro label="Administración">
-            <select className="agri-select" value={admin} onChange={(e) => setAdmin(e.target.value)}>
-              <option value="Todos">Todas las admins</option>
-              {admins.map((a) => <option key={a} value={a}>{a}</option>)}
-            </select>
-          </MCampoFiltro>
-        )}
-        <MCampoFiltro label="Buscar">
-          <input className="agri-input" placeholder="Campo, lote, ODT, dominio…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
-        </MCampoFiltro>
-      </MPanelFiltros>
     </div>
   );
 
