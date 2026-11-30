@@ -396,10 +396,34 @@ export const ESTILOS_MOVIL = `
   .mv-overlay { position: fixed; inset: 0; z-index: 70; background: rgba(246,241,226,0.92); display: flex; align-items: center; justify-content: center; }
   .mv-overlay-caja { background: var(--paper-raised); border: 1px solid var(--line); border-radius: 8px; padding: 16px 22px; font-size: 14px; font-weight: 600; box-shadow: 0 6px 18px rgba(43,33,24,0.14); }
 
+  /* Portal (Mis perfiles / Panel de administrador) en el celular */
+  .pm-tarjeta { padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .pm-nombre { font-weight: 700; font-size: 17px; line-height: 1.2; }
+  .pm-link { font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .pm-dashes { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+  .pm-dash { display: flex; align-items: center; gap: 8px; width: 100%; background: var(--paper-raised); border: none; border-top: 1px solid var(--line); padding: 10px 10px; font: inherit; color: var(--ink); text-align: left; cursor: pointer; }
+  .pm-dash:first-child { border-top: none; }
+  .pm-dash:disabled { cursor: default; color: var(--ink-soft); background: transparent; }
+  .pm-dash-nombre { flex: 1; font-size: 14px; font-weight: 600; min-width: 0; }
+  .pm-dash:disabled .pm-dash-nombre { font-weight: 500; }
+  .pm-dash-fecha { font-size: 12px; color: var(--ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .pm-dash-flecha { color: var(--ink-soft); flex: 0 0 auto; }
+  .pm-acciones { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pm-acciones .agri-btn { flex: 1 1 auto; justify-content: center; }
+  .pm-acciones .agri-btn[data-activo="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .pm-admin { display: flex; flex-direction: column; gap: 8px; padding: 10px; background: var(--paper); border-radius: 6px; }
+  .pm-admin .agri-select { font-size: 14px; padding: 8px; }
+  .pm-uid { display: block; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: ${ANCHO_MOVIL - 1}px) {
+    .pm-pub-botones { width: 100%; }
+    .pm-pub-botones .agri-btn { flex: 1; justify-content: center; }
+  }
+
   /* Cabecera de la vista de un perfil en pantallas angostas */
   @media (max-width: ${ANCHO_MOVIL - 1}px) {
     .agri-root { padding: 12px 10px 40px; overflow-x: hidden; }
-    .agri-masthead { flex-direction: column; align-items: stretch; gap: 8px; padding-bottom: 10px; margin-bottom: 14px; }
+    .agri-masthead { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; padding-bottom: 10px; margin-bottom: 14px; }
+    .agri-masthead > div { min-width: 0; }
     .agri-encabezado { text-align: left !important; margin-left: 0 !important; max-width: none !important; }
     .agri-encabezado-titulo { font-size: 16px !important; }
     .agri-tabs { overflow-x: auto; flex-wrap: nowrap !important; margin-left: -10px; margin-right: -10px; padding: 0 10px 2px; scrollbar-width: none; }

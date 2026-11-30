@@ -10,7 +10,7 @@ import DashboardCostos from "./DashboardCostos.jsx";
 import { NOMBRE_APP, SUBTITULO_APP, TITULO_APP, LOGO_DATA_URL } from "./marca.js";
 import { PdfMenu, generarPDF, filaGrupo, filaTotal, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
-import { ESTILOS_MOVIL, MAvisoCompleto } from "./movil.jsx";
+import { ESTILOS_MOVIL, MAvisoCompleto, useModoMovil } from "./movil.jsx";
 import {
   BarChart, Bar, LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, Cell, Legend, LabelList,
@@ -19,7 +19,7 @@ import {
   Upload, RefreshCw, Search, X, Sprout, MapPin, DollarSign, Ruler,
   ChevronLeft, ChevronRight, ArrowUpDown, Trash2, FileSpreadsheet, AlertCircle, Eye,
   ChevronDown, ChevronUp, ClipboardCheck, Download,
-  Cloud, CloudOff, LogOut, Plus, ArrowLeft,
+  Cloud, CloudOff, LogOut, Plus, ArrowLeft, Share2, Settings2,
 } from "lucide-react";
 
 // ---------------------------------------------------------------------------
@@ -380,8 +380,10 @@ async function eliminarPerfilNube(slug) {
 }
 
 function TarjetaPerfil({ perfil, appUrl, esAdmin, publicadores, adminUid, onError }) {
+  const { esMovil } = useModoMovil();
   const [copiado, setCopiado] = useState(false);
   const [borrando, setBorrando] = useState(false);
+  const [administrar, setAdministrar] = useState(false); // celular: herramientas del administrador plegadas
   const link = linkPerfil(appUrl, perfil.slug);
 
   const copiar = () => {
@@ -406,6 +408,57 @@ function TarjetaPerfil({ perfil, appUrl, esAdmin, publicadores, adminUid, onErro
     ...Object.entries(publicadores || {}).filter(([uid]) => uid !== adminUid).map(([uid, p]) => ({ uid, nombre: (p && p.nombre) || uid })),
   ] : [];
   const duenoConocido = opcionesDueno.some((o) => o.uid === perfil.owner);
+  const selectorDueno = (estilo) => (
+    <select className="agri-select" value={duenoConocido ? perfil.owner : ""} onChange={(e) => reasignar(e.target.value)}
+      title="Dueño del perfil (el publicador que lo publica desde su Gorrión)" style={estilo}>
+      {!duenoConocido && <option value="">Sin publicador</option>}
+      {opcionesDueno.map((o) => <option key={o.uid} value={o.uid}>Dueño: {o.nombre}</option>)}
+    </select>
+  );
+
+  // Celular (30/11/2026): un renglón por dashboard, link en una línea, "Compartir" si el teléfono
+  // lo permite, y el dueño y Eliminar plegados en "Administrar".
+  if (esMovil) {
+    const puedeCompartir = typeof navigator !== "undefined" && !!navigator.share;
+    const compartir = () => navigator.share({ title: perfil.nombre, url: link }).catch(() => {});
+    return (
+      <div className="agri-card pm-tarjeta" style={{ opacity: borrando ? 0.5 : 1 }}>
+        <div>
+          <div className="agri-serif pm-nombre">{perfil.nombre}</div>
+          <div className="pm-link" title={link}>{link.replace(/^https?:\/\//, "")}</div>
+        </div>
+        <div className="pm-dashes">
+          {DASH_PORTAL.map((d) => {
+            const f = fmtFechaHora(perfil.actualizado[d.nodo]);
+            return (
+              <button key={d.key} className="pm-dash" disabled={!f} onClick={() => irA({ cliente: perfil.slug, dashboard: d.key })}>
+                <span className="pm-dash-nombre">{d.label}</span>
+                <span className="pm-dash-fecha">{f ? `${f.fecha} ${f.hora}` : "sin publicar"}</span>
+                {f && <ChevronRight size={15} className="pm-dash-flecha" />}
+              </button>
+            );
+          })}
+        </div>
+        <div className="pm-acciones">
+          <button className="agri-btn agri-btn-outline" onClick={copiar}>{copiado ? "¡Copiado!" : "Copiar link"}</button>
+          {puedeCompartir && <button className="agri-btn agri-btn-outline" onClick={compartir}><Share2 size={13} /> Compartir</button>}
+          {esAdmin && (
+            <button className="agri-btn agri-btn-outline" data-activo={administrar} onClick={() => setAdministrar((v) => !v)} aria-expanded={administrar}>
+              <Settings2 size={13} /> Administrar {administrar ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+          )}
+        </div>
+        {esAdmin && administrar && (
+          <div className="pm-admin">
+            {selectorDueno({ width: "100%" })}
+            <button className="agri-btn agri-btn-outline" style={{ color: "var(--rust)", justifyContent: "center" }} disabled={borrando} onClick={eliminar}>
+              <Trash2 size={13} /> Eliminar perfil
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="agri-card" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 12, opacity: borrando ? 0.5 : 1 }}>
@@ -438,11 +491,7 @@ function TarjetaPerfil({ perfil, appUrl, esAdmin, publicadores, adminUid, onErro
         <button className="agri-btn agri-btn-outline" onClick={copiar}>{copiado ? "¡Copiado!" : "Copiar link"}</button>
         {esAdmin && (
           <>
-            <select className="agri-select" value={duenoConocido ? perfil.owner : ""} onChange={(e) => reasignar(e.target.value)}
-              title="Dueño del perfil (el publicador que lo publica desde su Gorrión)" style={{ flex: "1 1 150px", minWidth: 0 }}>
-              {!duenoConocido && <option value="">Sin publicador</option>}
-              {opcionesDueno.map((o) => <option key={o.uid} value={o.uid}>Dueño: {o.nombre}</option>)}
-            </select>
+            {selectorDueno({ flex: "1 1 150px", minWidth: 0 })}
             <button className="agri-btn agri-btn-outline" style={{ color: "var(--rust)" }} disabled={borrando} onClick={eliminar} title="Eliminar perfil">
               <Trash2 size={13} />
             </button>
@@ -454,16 +503,34 @@ function TarjetaPerfil({ perfil, appUrl, esAdmin, publicadores, adminUid, onErro
 }
 
 function GrillaPerfiles({ perfiles, vacio, ...resto }) {
+  const { esMovil } = useModoMovil();
+  const [buscar, setBuscar] = useState("");
   if (perfiles === null) return <div style={{ padding: 30, textAlign: "center", color: "var(--ink-soft)" }}>Cargando…</div>;
   if (!perfiles.length) return <div className="agri-card" style={{ padding: 30, textAlign: "center", color: "var(--ink-soft)" }}>{vacio}</div>;
+  // En el celular, con más de 5 perfiles, un buscador por nombre arriba de la lista
+  const conBuscador = esMovil && perfiles.length > 5;
+  const norm = (t) => String(t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const visibles = conBuscador && buscar.trim() ? perfiles.filter((p) => norm(p.nombre).includes(norm(buscar.trim()))) : perfiles;
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(330px, 1fr))", gap: 14 }}>
-      {perfiles.map((p) => <TarjetaPerfil key={p.slug} perfil={p} {...resto} />)}
-    </div>
+    <>
+      {conBuscador && (
+        <div style={{ position: "relative", marginBottom: 12 }}>
+          <Search size={14} style={{ position: "absolute", left: 10, top: 11, color: "var(--ink-soft)" }} />
+          <input className="agri-input" style={{ width: "100%", paddingLeft: 30, boxSizing: "border-box" }}
+            placeholder={`Buscar entre ${perfiles.length} perfiles…`} value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+        </div>
+      )}
+      {!visibles.length && <div className="agri-card" style={{ padding: 20, textAlign: "center", color: "var(--ink-soft)" }}>Ningún perfil coincide con la búsqueda.</div>}
+      <div style={{ display: "grid", gridTemplateColumns: esMovil ? "minmax(0, 1fr)" : "repeat(auto-fill, minmax(330px, 1fr))", gap: esMovil ? 10 : 14 }}>
+        {visibles.map((p) => <TarjetaPerfil key={p.slug} perfil={p} {...resto} />)}
+      </div>
+    </>
   );
 }
 
 function SeccionPublicadores({ publicadores, perfiles, adminUid, onError }) {
+  const { esMovil } = useModoMovil();
+  const [formAbierto, setFormAbierto] = useState(false); // celular: "Registrar publicador" plegado
   const [uid, setUid] = useState("");
   const [nombre, setNombre] = useState("");
   const [email, setEmail] = useState("");
@@ -515,9 +582,11 @@ function SeccionPublicadores({ publicadores, perfiles, adminUid, onError }) {
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>{p.nombre}{p.uid === adminUid ? " (vos)" : ""}</div>
-                <div style={{ fontSize: 12, color: "var(--ink-soft)", wordBreak: "break-all" }}>{p.email || "sin email"} · UID {p.uid}</div>
+                <div style={{ fontSize: 12, color: "var(--ink-soft)", wordBreak: "break-all" }}>
+                  {p.email || "sin email"}{esMovil ? <span className="pm-uid">UID {p.uid}</span> : ` · UID ${p.uid}`}
+                </div>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div className="pm-pub-botones" style={{ display: "flex", gap: 6 }}>
                 <button className="agri-btn agri-btn-outline" onClick={() => irA({ publicador: p.uid })}>
                   Ver perfiles ({p.perfiles.length})
                 </button>
@@ -552,8 +621,16 @@ function SeccionPublicadores({ publicadores, perfiles, adminUid, onError }) {
         ))}
       </div>
 
+      {esMovil && !formAbierto ? (
+        <button className="agri-btn agri-btn-outline" style={{ justifyContent: "center", padding: "10px 14px" }} onClick={() => setFormAbierto(true)}>
+          <Plus size={14} /> Registrar publicador
+        </button>
+      ) : (
       <div className="agri-card" style={{ padding: 16 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Registrar publicador</div>
+        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          Registrar publicador
+          {esMovil && <button className="agri-btn agri-btn-outline" style={{ padding: "2px 8px" }} onClick={() => setFormAbierto(false)} aria-label="Cerrar"><X size={12} /></button>}
+        </div>
         <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 10 }}>
           Primero creá el usuario en Firebase → Authentication → Agregar usuario, y copiá su UID acá.
         </div>
@@ -561,15 +638,17 @@ function SeccionPublicadores({ publicadores, perfiles, adminUid, onError }) {
           <input className="agri-input" style={{ flex: "2 1 220px" }} placeholder="UID" value={uid} onChange={(e) => setUid(e.target.value)} />
           <input className="agri-input" style={{ flex: "1 1 160px" }} placeholder="Nombre del cliente" value={nombre} onChange={(e) => setNombre(e.target.value)} />
           <input className="agri-input" style={{ flex: "1 1 180px" }} type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
-          <button className="agri-btn" type="submit" disabled={guardando}><Plus size={14} /> Registrar</button>
+          <button className="agri-btn" type="submit" disabled={guardando} style={esMovil ? { flex: "1 1 100%", justifyContent: "center" } : undefined}><Plus size={14} /> Registrar</button>
         </form>
       </div>
+      )}
     </div>
   );
 }
 
 function Portal({ user, rol }) {
   const esAdmin = rol === "admin";
+  const { esMovil } = useModoMovil();
   const appUrl = useAppUrl();
   const [perfiles, setPerfiles] = useState(null);
   const [publicadores, setPublicadores] = useState(esAdmin ? null : {});
@@ -615,11 +694,19 @@ function Portal({ user, rol }) {
     <div className="agri-shell">
       <div className="agri-masthead">
         <div>
-          <div style={{ marginBottom: 8 }}><Marca /></div>
+          <div style={esMovil ? { marginBottom: 8, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 } : { marginBottom: 8 }}>
+            <Marca />
+            {/* Celular: "Salir" chico junto a la marca, en lugar del botón grande */}
+            {esMovil && (
+              <button className="agri-btn agri-btn-outline" style={{ padding: "4px 9px", fontSize: 12 }} onClick={() => signOut(cloudAuth)}>
+                <LogOut size={13} /> Salir
+              </button>
+            )}
+          </div>
           <div className="agri-title agri-serif">{esAdmin ? "Panel de administrador" : "Mis perfiles"}</div>
-          <div className="agri-sub">{user.email}{esAdmin ? " · administrador" : " · publicador"}</div>
+          <div className="agri-sub" style={esMovil ? { wordBreak: "break-all" } : undefined}>{user.email}{esAdmin ? " · administrador" : " · publicador"}</div>
           {esAdmin && (
-            <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+            <div className="agri-tabs" style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
               {tabs.map((t) => (
                 <button key={t.key} className="agri-chip"
                   data-active={vista === t.key || (vista === "publicador" && t.key === "publicadores")}
@@ -630,9 +717,11 @@ function Portal({ user, rol }) {
             </div>
           )}
         </div>
-        <button className="agri-btn agri-btn-outline" onClick={() => signOut(cloudAuth)}>
-          <LogOut size={14} /> Cerrar sesión
-        </button>
+        {!esMovil && (
+          <button className="agri-btn agri-btn-outline" onClick={() => signOut(cloudAuth)}>
+            <LogOut size={14} /> Cerrar sesión
+          </button>
+        )}
       </div>
 
       {error && (
