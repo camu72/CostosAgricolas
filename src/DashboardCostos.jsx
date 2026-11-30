@@ -267,14 +267,18 @@ function hasPorGrupoMovs(movs) {
   return res;
 }
 
-// Movimientos de un lote en el orden de la pantalla: fecha, OTA, rubro, concepto.
+// Movimientos de un lote: fecha, OTA, rubro, concepto.
 // Cada grupo es fecha + labor + OTA, y queda siempre en un bloque continuo.
-function ordenarMovimientosLote(rows) {
+// desc = true (30/11/2026): fecha y OTA de la más reciente a la más vieja, para la lista de
+// Movimientos del detalle de un lote (web y celular). Dentro de un grupo, rubro y concepto
+// siguen en orden alfabético. Los cálculos y el PDF usan el orden ascendente de siempre.
+function ordenarMovimientosLote(rows, desc = false) {
+  const s = desc ? -1 : 1;
   return rows.slice().sort((a, b) => {
     const fa = a["Fecha"] || "", fb = b["Fecha"] || "";
-    if (fa !== fb) return fa < fb ? -1 : 1;
+    if (fa !== fb) return (fa < fb ? -1 : 1) * s;
     const oa = a["OTA"] || "", ob = b["OTA"] || "";
-    if (oa !== ob) return oa.localeCompare(ob, "es", { numeric: true });
+    if (oa !== ob) return oa.localeCompare(ob, "es", { numeric: true }) * s;
     const ra = a["Tipo item"] || "", rb = b["Tipo item"] || "";
     if (ra !== rb) return ra.localeCompare(rb, "es");
     const ca = a["Concepto"] || "", cb = b["Concepto"] || "";
@@ -302,8 +306,8 @@ function costoPorRubroLote(rows) {
 // ---------------------------------------------------------------------------
 function DetalleLoteMovil({ rows, ha, L }) {
   const [tab, setTab] = useState("movimientos");
-  const movs = useMemo(() => ordenarMovimientosLote(rows), [rows]);
-  const resumen = useMemo(() => construirResumenLote(movs, ha), [movs, ha]);
+  const movs = useMemo(() => ordenarMovimientosLote(rows, true), [rows]); // más recientes primero
+  const resumen = useMemo(() => construirResumenLote(ordenarMovimientosLote(rows), ha), [rows, ha]);
   const hasGrupo = useMemo(() => hasPorGrupoMovs(movs), [movs]);
   if (!movs.length) return <div className="mv-vacio">Sin movimientos</div>;
   // Grupos fecha + labor + OTA (bloques continuos, como en la tabla de la vista completa)
@@ -1167,13 +1171,16 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
     if (!selectedLoteKey) return [];
     return ordenarMovimientosLote(filtered.filter((r) => `${r["Campo"]}|${r["Lote"]}|${r["Cultivo"]}|${r["Variedad"]}` === selectedLoteKey));
   }, [filtered, selectedLoteKey]);
+  // Para la tabla de Movimientos: las labores más recientes primero (los cálculos usan selectedLoteRows)
+  const selectedLoteMovs = useMemo(() => ordenarMovimientosLote(selectedLoteRows, true), [selectedLoteRows]);
   const selectedLoteByItem = useMemo(() => costoPorRubroLote(selectedLoteRows), [selectedLoteRows]);
   const selLab = useMemo(() => resumenLabores(selectedLoteRows), [selectedLoteRows]);
   const selLabChart = useMemo(() => haPorLabor(selectedLoteRows, []).map((e) => ({ name: e.name, value: e._total })), [selectedLoteRows]);
 
   // Resumen agrupado por Tipo Det. (Insumos primero, Servicios después) > Rubro > Concepto
-  const [loteDetailTab, setLoteDetailTab] = useState("resumen");
-  // La pestaña elegida (Resumen por rubro / Movimientos) se mantiene al cambiar de lote
+  const [loteDetailTab, setLoteDetailTab] = useState("movimientos");
+  // La pestaña elegida (Movimientos / Resumen por rubro) se mantiene al cambiar de lote.
+  // 30/11/2026: Movimientos va primero y es la que abre, igual que en el celular.
   const selectedLoteSummary = useMemo(() => construirResumenLote(selectedLoteRows, selectedLoteInfo ? selectedLoteInfo.ha : 0), [selectedLoteRows, selectedLoteInfo]);
   // Si cambian los filtros generales y el lote seleccionado deja de existir, lo deseleccionamos
   useEffect(() => {
@@ -1975,15 +1982,15 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
                   <div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
                       <button
-                        className="agri-chip" data-active={loteDetailTab === "resumen"}
-                        style={{ padding: "3px 10px", fontSize: 12 }}
-                        onClick={() => setLoteDetailTab("resumen")}
-                      >Resumen por rubro</button>
-                      <button
                         className="agri-chip" data-active={loteDetailTab === "movimientos"}
                         style={{ padding: "3px 10px", fontSize: 12 }}
                         onClick={() => setLoteDetailTab("movimientos")}
                       >Movimientos</button>
+                      <button
+                        className="agri-chip" data-active={loteDetailTab === "resumen"}
+                        style={{ padding: "3px 10px", fontSize: 12 }}
+                        onClick={() => setLoteDetailTab("resumen")}
+                      >Resumen por rubro</button>
                     </div>
                     {loteDetailTab === "movimientos" ? (
                     <div style={{ overflowX: "auto", maxHeight: 320, overflowY: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
@@ -1996,8 +2003,8 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
                           </tr>
                         </thead>
                         <tbody>
-                          {(() => { const hasGrupo = hasPorGrupoMovs(selectedLoteRows); return selectedLoteRows.map((r, i) => {
-                            const prev = selectedLoteRows[i - 1];
+                          {(() => { const hasGrupo = hasPorGrupoMovs(selectedLoteMovs); return selectedLoteMovs.map((r, i) => {
+                            const prev = selectedLoteMovs[i - 1];
                             const sameFechaLabor = prev && prev["Fecha"] === r["Fecha"] && prev["Origen"] === r["Origen"] && prev["OTA"] === r["OTA"];
                             const sameRubro = sameFechaLabor && prev["Tipo item"] === r["Tipo item"];
                             const tdSm = { padding: "4px 7px", fontSize: 11 };
