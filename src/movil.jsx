@@ -191,9 +191,12 @@ export function MBarras({ items, vacio = "Sin datos", max }) {
 
 // Lista desplegable (Campo → lotes, depósitos, lotes de costos).
 // items: [{ key, titulo, sub?, valor, valorSub?, pct?, colorPct?, contenido?: () => ReactNode }]
-export function MLista({ items, vacio = "Sin datos", limite = 0, textoMas = "Ver todos" }) {
+// abiertoInicial: clave del ítem que arranca desplegado (p. ej. "planta" en Stock por depósito)
+export function MLista({ items, vacio = "Sin datos", limite = 0, textoMas = "Ver todos", abiertoInicial }) {
   // Con un solo ítem desplegable (p. ej. un perfil de un solo campo) se muestra abierto
-  const [abierto, setAbierto] = useState(() => (items.length === 1 && typeof items[0].contenido === "function" ? items[0].key : null));
+  const [abierto, setAbierto] = useState(() => (abiertoInicial !== undefined && items.some((it) => it.key === abiertoInicial)
+    ? abiertoInicial
+    : items.length === 1 && typeof items[0].contenido === "function" ? items[0].key : null));
   const [todos, setTodos] = useState(false);
   if (!items.length) return <div className="mv-vacio">{vacio}</div>;
   const visibles = limite && !todos ? items.slice(0, limite) : items;

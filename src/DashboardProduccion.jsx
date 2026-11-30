@@ -655,15 +655,17 @@ export default function DashboardProduccion({ slug, isAdmin, cloudDb, onLogout, 
   // Vista para celular (resumen). Usa los mismos valores de la vista completa (kpis,
   // cosechaPorCultivo, cosechaPorLote, stockPorDeposito, filtered). El PDF sale de la vista completa.
   // -------------------------------------------------------------------------
+  // Mismos grupos que el acordeón "Stock por depósito" de la vista completa; Plantas arranca abierto
+  const GRUPOS_DEPOSITO_MOVIL = [
+    { key: "planta", label: "Plantas de acopio", tipoMatch: (t) => t === "planta de acopio" },
+    { key: "silo",   label: "Silo bolsa",        tipoMatch: (t) => t === "temporal" },
+    { key: "otros",  label: "Otros depósitos",   tipoMatch: (t) => t !== "planta de acopio" && t !== "temporal" },
+  ];
   const modoMovil = useModoMovil();
   const pdfMovil = usePdfMovil(exportarPDF);
   const [filtrosMovil, setFiltrosMovil] = useState(false);
   const nFiltrosMovil = [admin, campo, tipoMov].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0);
   const totalCosechaLotes = cosechaPorLote.reduce((a, g) => ({ tn: a.tn + g.tn, viajes: a.viajes + g.viajes }), { tn: 0, viajes: 0 });
-  const grupoDeposito = (tipo) => {
-    const t = String(tipo).toLowerCase();
-    return t === "planta de acopio" ? "Planta de acopio" : t === "temporal" ? "Silo bolsa" : tipo || "Otro depósito";
-  };
   const periodo = (l) => (l.primera ? (l.primera === l.ultima ? fmtDate(l.primera) : `${fmtDate(l.primera)} – ${fmtDate(l.ultima)}`) : "sin fecha");
   const kpisMovil = [
     <MKpi key="cos" label="Tn cosechadas" valor={fmtNum(kpis.tnCosechadas, 1)} sub={`${fmtNum(totalCosechaLotes.viajes)} viajes de cosecha`} />,
@@ -729,26 +731,35 @@ export default function DashboardProduccion({ slug, isAdmin, cloudDb, onLogout, 
               ),
             }))} />
           </MTarjeta>
-          <MTarjeta titulo="Stock por depósito" sub="Tocá un depósito para ver sus movimientos.">
-            <MLista vacio="Sin stock en depósitos" limite={10} textoMas="Ver todos los depósitos" items={stockPorDeposito.map((d) => ({
-              key: `${d.tipo}||${d.nombre}`, titulo: d.nombre, sub: grupoDeposito(d.tipo), valor: fmtTn(d.stock),
-              contenido: () => {
-                const movs = filtered.filter((r) => r["ODT"] === d.nombre).sort((a, b) => (b["Fecha"] || "").localeCompare(a["Fecha"] || ""));
-                const ent = movs.filter((r) => r.kg > 0).reduce((s, r) => s + r.kg, 0) / 1000;
-                const sal = movs.filter((r) => r.kg < 0).reduce((s, r) => s + Math.abs(r.kg), 0) / 1000;
-                return (
-                  <>
-                    <MFilas filas={[["Total ingresado", `${fmtNum(ent, 1)} tn`], ["Total egresado", `${fmtNum(sal, 1)} tn`], ["Movimientos", fmtNum(movs.length)]]} />
-                    <div className="mv-item-sub" style={{ fontWeight: 600, margin: "8px 0 2px" }}>Últimos movimientos</div>
-                    <MFilas filas={movs.slice(0, 10).map((r) => [
-                      `${fmtDate(r["Fecha"])} · ${r["Cultivo"]}`,
-                      <span style={{ color: r.kg > 0 ? "var(--green)" : "var(--rust)" }}>{r.kg > 0 ? "+" : ""}{fmtNum(r.kg / 1000, 1)} tn{peso === "D" && !r["Neto D."] ? " *" : ""}</span>,
-                      r["ODT Contrap."] || r["CampoOrigen"] || r["Campo"] || "",
-                    ])} />
-                  </>
-                );
-              },
-            }))} />
+          <MTarjeta titulo="Stock por depósito" sub="Agrupado como en la vista completa. Tocá un grupo y después un depósito para ver sus movimientos.">
+            <MLista vacio="Sin stock en depósitos" abiertoInicial="planta" items={GRUPOS_DEPOSITO_MOVIL
+              .map((g) => ({ ...g, deps: stockPorDeposito.filter((e) => g.tipoMatch(String(e.tipo).toLowerCase())) }))
+              .filter((g) => g.deps.length > 0)
+              .map((g) => ({
+                key: g.key, titulo: g.label, sub: `${g.deps.length} ${g.deps.length === 1 ? "depósito" : "depósitos"}`,
+                valor: `${fmtNum(g.deps.reduce((s, e) => s + e.stock, 0), 1)} tn`,
+                contenido: () => (
+                  <MLista limite={10} textoMas="Ver todos los depósitos" items={g.deps.map((d) => ({
+                    key: `${d.tipo}||${d.nombre}`, titulo: d.nombre, valor: fmtTn(d.stock),
+                    contenido: () => {
+                      const movs = filtered.filter((r) => r["ODT"] === d.nombre).sort((a, b) => (b["Fecha"] || "").localeCompare(a["Fecha"] || ""));
+                      const ent = movs.filter((r) => r.kg > 0).reduce((s, r) => s + r.kg, 0) / 1000;
+                      const sal = movs.filter((r) => r.kg < 0).reduce((s, r) => s + Math.abs(r.kg), 0) / 1000;
+                      return (
+                        <>
+                          <MFilas filas={[["Total ingresado", `${fmtNum(ent, 1)} tn`], ["Total egresado", `${fmtNum(sal, 1)} tn`], ["Movimientos", fmtNum(movs.length)]]} />
+                          <div className="mv-item-sub" style={{ fontWeight: 600, margin: "8px 0 2px" }}>Últimos movimientos</div>
+                          <MFilas filas={movs.slice(0, 10).map((r) => [
+                            `${fmtDate(r["Fecha"])} · ${r["Cultivo"]}`,
+                            <span style={{ color: r.kg > 0 ? "var(--green)" : "var(--rust)" }}>{r.kg > 0 ? "+" : ""}{fmtNum(r.kg / 1000, 1)} tn{peso === "D" && !r["Neto D."] ? " *" : ""}</span>,
+                            r["ODT Contrap."] || r["CampoOrigen"] || r["Campo"] || "",
+                          ])} />
+                        </>
+                      );
+                    },
+                  }))} />
+                ),
+              }))} />
           </MTarjeta>
         </>
       )}
