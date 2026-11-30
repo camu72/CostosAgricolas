@@ -211,7 +211,8 @@ export function MLista({ items, vacio = "Sin datos", limite = 0, textoMas = "Ver
               {desplegable && <span className="mv-item-flecha">{ab ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>}
               <span className="mv-item-texto">
                 <span className="mv-item-titulo">
-                  {it.color && <span className="mv-punto" style={{ background: it.color }} />}
+                  {/* color: un punto; colores: uno por cultivo (lote con dos cultivos) */}
+                  {(it.colores || (it.color ? [it.color] : [])).map((c, i) => <span key={i} className="mv-punto" style={{ background: c, marginRight: i < (it.colores || []).length - 1 ? -3 : 0 }} />)}
                   {it.titulo}
                 </span>
                 {it.sub && <span className="mv-item-sub">{it.sub}</span>}

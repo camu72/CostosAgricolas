@@ -1166,6 +1166,8 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
           contenido: () => (
             <MLista limite={10} textoMas="Ver todos los lotes" items={g.lotes.map((l) => ({
               key: l.key, titulo: `Lote ${l.lote}${l.superp > 0.005 ? " (R)" : ""}`,
+              // Punto con el color del cultivo, como en Cosecha (gris si el lote está solo habilitado)
+              colores: l.cultivos.length ? l.cultivos.map((c) => colorDe(c)) : [GRIS_HABILITADO],
               sub: `${l.cultivos.length ? l.cultivos.join(", ") : "Sin cultivo"}${l.habilitada > 0 ? ` · ${fmtNum(l.habilitada, 1)} ha habilitadas` : ""}`,
               valor: `${fmtNum(l.activa, 1)} ha`, valorSub: `${fmtNum(l.pctSemb, 0)} % de ${fmtNum(l.supLote, 1)}`, pct: l.pctSemb,
             }))} />
