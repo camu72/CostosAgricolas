@@ -1358,17 +1358,6 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
         <MKpi label="Insumos aplicados" valor={fmtNum(labKpis.insumos)} sub="productos distintos" />
         <MKpi label="Contratistas" valor={fmtNum(labKpis.contratistas)} sub={`${kpis.campos} ${kpis.campos === 1 ? "campo" : "campos"} · ${kpis.lotes} lotes`} />
       </MKpis>
-      <MTarjeta titulo="Hectáreas trabajadas por labor" sub="Las 10 labores con más hectáreas">
-        <MBarras vacio="Sin labores con hectáreas" items={labPorTipo.map((e) => ({
-          key: e.name, label: e.name, valor: e._total, texto: `${fmtNum(e._total)} ha`, detalle: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"}`,
-        }))} />
-      </MTarjeta>
-      <MTarjeta titulo="Hectáreas por contratista" sub="Incluye las labores propias">
-        <MBarras vacio="Sin contratistas" items={contratistas.slice(0, 8).map((e) => ({
-          key: e.contratista, label: e.contratista, valor: e.ha, texto: `${fmtNum(e.ha)} ha`, color: "#B8842E",
-          detalle: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"} · ${fmtNum(e.lotes)} ${e.lotes === 1 ? "lote" : "lotes"}${e.ultima ? ` · última ${fmtDate(e.ultima)}` : ""}`,
-        }))} />
-      </MTarjeta>
       <MTarjeta titulo="Lotes" sub="Ordenados por la última labor. Tocá un lote para ver sus movimientos.">
         <MLista limite={15} textoMas="Ver todos los lotes"
           items={[...loteAgg].sort((a, b) => (b.ultima || "").localeCompare(a.ultima || "")).map((e, i) => ({
@@ -1377,6 +1366,17 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
             valor: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"}`, valorSub: e.ultima ? `última ${fmtDate(e.ultima)}` : undefined,
             contenido: () => <DetalleLoteMovil rows={filasDeLote(e)} ha={e.ha} L={L} />,
           }))} />
+      </MTarjeta>
+      <MTarjeta titulo="Hectáreas por contratista" sub="Incluye las labores propias">
+        <MBarras vacio="Sin contratistas" items={contratistas.slice(0, 8).map((e) => ({
+          key: e.contratista, label: e.contratista, valor: e.ha, texto: `${fmtNum(e.ha)} ha`, color: "#B8842E",
+          detalle: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"} · ${fmtNum(e.lotes)} ${e.lotes === 1 ? "lote" : "lotes"}${e.ultima ? ` · última ${fmtDate(e.ultima)}` : ""}`,
+        }))} />
+      </MTarjeta>
+      <MTarjeta titulo="Hectáreas trabajadas por labor" sub="Las 10 labores con más hectáreas">
+        <MBarras vacio="Sin labores con hectáreas" items={labPorTipo.map((e) => ({
+          key: e.name, label: e.name, valor: e._total, texto: `${fmtNum(e._total)} ha`, detalle: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"}`,
+        }))} />
       </MTarjeta>
     </>
   );
