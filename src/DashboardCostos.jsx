@@ -1346,14 +1346,29 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
   const nombreLote = (e) => `${variosCampos ? `${e.campo} · ` : ""}Lote ${e.lote}`;
   const filasDeLote = (e) => filtered.filter((r) => r["Campo"] === e.campo && r["Lote"] === e.lote && r["Cultivo"] === e.cultivo && r["Variedad"] === e.variedad);
   // Gasto por rubro: suma de "Precios y consumo por ítem" (itemsSummary) por rubro
+  // 1/12/2026: agrupado por Insumos y Servicios (como el detalle de un lote), cada grupo con su total
   const gastoPorRubro = useMemo(() => {
     const m = new Map();
     itemsSummary.forEach((e) => {
-      if (!m.has(e.rubro)) m.set(e.rubro, { rubro: e.rubro, tipoDet: e.tipoDet, costo: 0 });
-      m.get(e.rubro).costo += e.costo;
+      const k = `${e.tipoDet}|${e.rubro}`;
+      if (!m.has(k)) m.set(k, { rubro: e.rubro, tipoDet: e.tipoDet, costo: 0 });
+      m.get(k).costo += e.costo;
     });
-    return Array.from(m.values()).filter((e) => e.costo > 0).sort((a, b) => b.costo - a.costo);
+    const rubros = Array.from(m.values()).filter((e) => e.costo > 0).sort((a, b) => b.costo - a.costo);
+    const orden = (t) => (t === "INSUMOS" ? 0 : t === "SERVICIOS" ? 1 : 2);
+    const grupos = new Map();
+    rubros.forEach((e) => {
+      const t = e.tipoDet === "INSUMOS" || e.tipoDet === "SERVICIOS" ? e.tipoDet : "OTROS";
+      if (!grupos.has(t)) grupos.set(t, { tipoDet: t, costo: 0, rubros: [] });
+      const g = grupos.get(t); g.costo += e.costo; g.rubros.push(e);
+    });
+    return { max: rubros.length ? rubros[0].costo : 0, grupos: Array.from(grupos.values()).sort((a, b) => orden(a.tipoDet) - orden(b.tipoDet)) };
   }, [itemsSummary]);
+  const NOMBRE_TIPODET = { INSUMOS: "Insumos", SERVICIOS: "Servicios", OTROS: "Otros" };
+  const COLOR_TIPODET = { INSUMOS: "#4B6B3A", SERVICIOS: "#B8842E", OTROS: "#8A7F6E" };
+  // Color de un cultivo igual que en "Costo por hectárea por cultivo" (si Gorrión no manda el color,
+  // el de reserva depende del lugar del cultivo en esa lista, no del lugar del lote)
+  const colorCultivoLote = (c) => cultivoColor(c, Math.max(0, costoHaPorCultivo.findIndex((e) => e.name === c)));
 
   const movilLabores = (
     <>
@@ -1368,7 +1383,7 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
       <MTarjeta titulo="Lotes" sub="Ordenados por la última labor. Tocá un lote para ver sus movimientos.">
         <MLista limite={15} textoMas="Ver todos los lotes"
           items={[...loteAgg].sort((a, b) => (b.ultima || "").localeCompare(a.ultima || "")).map((e, i) => ({
-            key: `${e.campo}|${e.lote}|${e.cultivo}|${e.variedad}`, titulo: nombreLote(e), color: cultivoColor(e.cultivo, i),
+            key: `${e.campo}|${e.lote}|${e.cultivo}|${e.variedad}`, titulo: nombreLote(e), color: colorCultivoLote(e.cultivo),
             sub: `${e.cultivo}${e.variedad ? ` · ${e.variedad}` : ""} · ${fmtNum(e.ha, 1)} ha`,
             valor: `${fmtNum(e.labores)} ${e.labores === 1 ? "labor" : "labores"}`, valorSub: e.ultima ? `última ${fmtDate(e.ultima)}` : undefined,
             contenido: () => <DetalleLoteMovil rows={filasDeLote(e)} ha={e.ha} L={L} />,
@@ -1405,16 +1420,24 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
           detalle: `${fmtNum(e.ha)} ha · ${fmtUSD(e.value)} · insumos ${fmtUSD2(e.insumosHa)}/ha · servicios ${fmtUSD2(e.serviciosHa)}/ha`,
         }))} />
       </MTarjeta>
-      <MTarjeta titulo="Gasto por rubro" sub="Los 8 rubros con más gasto">
-        <MBarras vacio="Sin gastos con precio" items={gastoPorRubro.slice(0, 8).map((e) => ({
-          key: e.rubro, label: e.rubro, valor: e.costo, texto: fmtUSD(e.costo), color: e.tipoDet === "SERVICIOS" ? "#B8842E" : "#4B6B3A",
-          detalle: `${kpis.superficie > 0 ? `${fmtUSD2(e.costo / kpis.superficie)}/ha · ` : ""}${e.tipoDet === "SERVICIOS" ? "servicio" : e.tipoDet === "INSUMOS" ? "insumo" : ""}`,
-        }))} />
+      <MTarjeta titulo="Gasto por rubro" sub="Agrupado en insumos y servicios">
+        {gastoPorRubro.grupos.length === 0 ? <div className="mv-vacio">Sin gastos con precio</div> : gastoPorRubro.grupos.map((g) => (
+          <div key={g.tipoDet} className="mv-grupo-rubro">
+            <div className="mv-grupo-rubro-titulo">
+              <span><span className="mv-punto" style={{ background: COLOR_TIPODET[g.tipoDet] }} /> {NOMBRE_TIPODET[g.tipoDet]}</span>
+              <span>{fmtUSD(g.costo)}{kpis.superficie > 0 && <span className="mv-grupo-rubro-ha"> · {fmtUSD2(g.costo / kpis.superficie)}/ha</span>}</span>
+            </div>
+            <MBarras max={gastoPorRubro.max} items={g.rubros.map((e) => ({
+              key: e.rubro, label: e.rubro, valor: e.costo, texto: fmtUSD(e.costo), color: COLOR_TIPODET[g.tipoDet],
+              detalle: kpis.superficie > 0 ? `${fmtUSD2(e.costo / kpis.superficie)}/ha` : undefined,
+            }))} />
+          </div>
+        ))}
       </MTarjeta>
       <MTarjeta titulo="Lotes" sub="Ordenados por costo por hectárea. Tocá un lote para ver sus movimientos.">
         <MLista limite={15} textoMas="Ver todos los lotes"
           items={[...loteAgg].sort((a, b) => b.costoHa - a.costoHa).map((e, i) => ({
-            key: `${e.campo}|${e.lote}|${e.cultivo}|${e.variedad}`, titulo: nombreLote(e), color: cultivoColor(e.cultivo, i),
+            key: `${e.campo}|${e.lote}|${e.cultivo}|${e.variedad}`, titulo: nombreLote(e), color: colorCultivoLote(e.cultivo),
             sub: `${e.cultivo}${e.variedad ? ` · ${e.variedad}` : ""} · ${fmtNum(e.ha, 1)} ha`,
             valor: `${fmtUSD2(e.costoHa)}/ha`, valorSub: fmtUSD(e.total), pct: (e.costoHa / maxCostoHa) * 100, colorPct: "var(--teal)",
             contenido: () => (

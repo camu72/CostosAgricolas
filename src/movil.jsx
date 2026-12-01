@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { SlidersHorizontal, ChevronDown, ChevronUp, ChevronRight, Maximize2 } from "lucide-react";
 import { PdfMenu } from "./pdfExport.jsx";
 
@@ -132,11 +132,50 @@ export function MChips({ opciones, valor, onChange }) {
 export const MKpis = ({ children }) => <div className="mv-kpis">{children}</div>;
 
 // Indicador: "ancho" ocupa las dos columnas; "barra" = porcentaje (0-100) con color opcional
+// Valor de un indicador que achica su letra hasta entrar en la caja (1/12/2026: con la letra
+// del teléfono agrandada, importes como "US$ 56.789" se salían de la caja).
+//  1. baja de a 1 px hasta el 75 % del tamaño del CSS;
+//  2. si no entra, el indicador pasa a ocupar el renglón entero y vuelve a probar, hasta el 60 %;
+//  3. si ni así entra, deja pasar al renglón de abajo (nunca corta un número).
+function ValorAjustado({ children }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const caja = el.closest(".mv-kpi");
+    const anchoOriginal = caja ? caja.dataset.ancho === "true" : true;
+    const noEntra = () => el.scrollWidth > el.clientWidth + 0.5;
+    const achicar = (minimo) => {
+      el.style.fontSize = "";
+      const base = parseFloat(getComputedStyle(el).fontSize) || 21;
+      let t = base;
+      while (noEntra() && t > base * minimo) { t -= 1; el.style.fontSize = `${t}px`; }
+    };
+    const ajustar = () => {
+      el.style.whiteSpace = "nowrap";
+      if (caja && !anchoOriginal) caja.style.gridColumn = "";
+      achicar(0.75);
+      if (noEntra() && caja && !anchoOriginal) { caja.style.gridColumn = "1 / -1"; achicar(0.6); }
+      else if (noEntra()) achicar(0.6);
+      if (noEntra()) el.style.whiteSpace = "normal";
+    };
+    ajustar();
+    if (typeof ResizeObserver === "undefined" || !caja) return undefined;
+    // Se vuelve a ajustar si cambia el ancho de la grilla (giro de pantalla, etc.)
+    const grilla = caja.parentElement;
+    let ancho = grilla.clientWidth;
+    const ro = new ResizeObserver(() => { if (grilla.clientWidth !== ancho) { ancho = grilla.clientWidth; ajustar(); } });
+    ro.observe(grilla);
+    return () => ro.disconnect();
+  }, [children]);
+  return <div ref={ref} className="mv-kpi-valor">{children}</div>;
+}
+
 export function MKpi({ label, valor, sub, barra, colorBarra, ancho = false, children }) {
   return (
     <div className="agri-card mv-kpi" data-ancho={ancho}>
       <div className="agri-kpi-label">{label}</div>
-      {valor !== undefined && <div className="mv-kpi-valor">{valor}</div>}
+      {valor !== undefined && <ValorAjustado>{valor}</ValorAjustado>}
       {barra !== undefined && (
         <div className="mv-barra-fondo" style={{ marginTop: 6 }}>
           <div style={{ width: `${Math.max(0, Math.min(100, barra))}%`, background: colorBarra || "var(--green)" }} />
@@ -327,7 +366,7 @@ export const ESTILOS_MOVIL = `
   .mv-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .mv-kpi { padding: 11px 12px; min-width: 0; }
   .mv-kpi[data-ancho="true"] { grid-column: 1 / -1; }
-  .mv-kpi-valor { font-size: 21px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .mv-kpi-valor { font-size: 21px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; line-height: 1.15; white-space: nowrap; overflow: hidden; }
   .mv-kpi-sub { font-size: 11.5px; color: var(--ink-soft); margin-top: 4px; line-height: 1.35; }
   .mv-tarjeta { padding: 14px 12px; }
   .mv-tarjeta-titulo { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 600; }
@@ -372,6 +411,11 @@ export const ESTILOS_MOVIL = `
   .mv-mov-rubro { font-size: 10.5px; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.02em; margin-bottom: 1px; }
   .mv-mov-cant { display: flex; flex-direction: column; align-items: flex-end; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .mv-mov-dosis { font-size: 11px; color: var(--ink-soft); font-weight: 500; }
+  .mv-grupo-rubro { margin-top: 12px; }
+  .mv-grupo-rubro + .mv-grupo-rubro { padding-top: 12px; border-top: 1px solid var(--line); }
+  .mv-grupo-rubro-titulo { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 8px; flex-wrap: wrap; }
+  .mv-grupo-rubro-titulo > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+  .mv-grupo-rubro-ha { font-weight: 500; color: var(--ink-soft); text-transform: none; letter-spacing: 0; }
   .mv-mas { margin-top: 6px; background: none; border: none; color: var(--teal); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 0; cursor: pointer; }
   .mv-vacio { font-size: 13px; color: var(--ink-soft); padding: 14px 0; text-align: center; }
   .mv-nota { font-size: 11.5px; color: var(--ink-soft); line-height: 1.4; }
