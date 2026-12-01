@@ -1406,13 +1406,15 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
   const movilCostos = (
     <>
       <MKpis>
-        <MKpi label="Gasto total" valor={fmtUSD(kpis.gasto)} sub={kpis.sinPrecio > 0 ? `${fmtNum(kpis.sinPrecio)} ítems sin precio cargado` : undefined} />
-        <MKpi label="Costo por hectárea" valor={fmtUSD2(kpis.costoPorHa)} sub={`Superficie: ${fmtNum(kpis.superficie)} ha`} />
+        {/* 1/12/2026 (elegido por el usuario): Gasto total y Costo por hectárea a todo el ancho;
+            abajo Habilitación y Campos · Lotes lado a lado (Campos · Lotes a todo el ancho si no hay habilitación) */}
+        <MKpi ancho label="Gasto total" valor={fmtUSD(kpis.gasto)} sub={kpis.sinPrecio > 0 ? `${fmtNum(kpis.sinPrecio)} ítems sin precio cargado` : undefined} />
+        <MKpi ancho label="Costo por hectárea" valor={fmtUSD2(kpis.costoPorHa)} sub={`Superficie: ${fmtNum(kpis.superficie)} ha`} />
         {kpis.habilitacion && (
           <MKpi label="Habilitación" valor={fmtUSD(kpis.habilitacion.gasto)}
             sub={`${fmtNum(kpis.habilitacion.ha)} ha${kpis.habilitacion.ha > 0 ? ` · ${fmtUSD2(kpis.habilitacion.gasto / kpis.habilitacion.ha)}/ha` : ""}`} />
         )}
-        <MKpi label="Campos · Lotes" valor={`${kpis.campos} · ${kpis.lotes}`} sub={`${kpis.cultivos} ${kpis.cultivos === 1 ? "cultivo" : "cultivos"}`} />
+        <MKpi ancho={!kpis.habilitacion} label="Campos · Lotes" valor={`${kpis.campos} · ${kpis.lotes}`} sub={`${kpis.cultivos} ${kpis.cultivos === 1 ? "cultivo" : "cultivos"}`} />
       </MKpis>
       <MTarjeta titulo="Costo por hectárea por cultivo" sub="Habilitación aparte, al final">
         <MBarras vacio="Sin superficie" items={costoHaPorCultivo.map((e, i) => ({
