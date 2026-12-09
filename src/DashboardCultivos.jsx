@@ -49,6 +49,9 @@ const FALLBACK_COLORS = ["#7C8A4B", "#6E5A8A", "#3F7F6E", "#B26A8E", "#8C7A3A", 
 let coloresGorrion = new Map();
 const cultivoColor = (name, i) => colorDeCultivo(coloresGorrion, name) || CULTIVO_COLORS[String(name).toUpperCase()] || FALLBACK_COLORS[i % FALLBACK_COLORS.length];
 const GRIS_HABILITADO = "#B9AE94";
+// Lotes sin "Cultivo Plan": gris neutro, distinto del beige de "habilitado sin cultivo"
+const GRIS_SIN_PLAN = "#A9A9A9";
+const SIN_PLAN = "__SINPLAN__";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -139,6 +142,22 @@ function sumarCosecha(rows) {
   t.rinde = t.haTri > 0 ? t.netoOConTrilla / t.haTri : null;
   t.rindeCon = t.activa > 0 && t.descD > 0 ? t.descD / t.activa : null;
   return t;
+}
+
+// Plan de siembra de un conjunto de lotes, por "Cultivo Plan" ("" = sin plan).
+// Superficie planificada = Sup Plan del lote (si viene en 0, la del lote). "sembrada" = ha activas
+// del mismo cultivo en esos lotes (lo sembrado conforme al plan).
+const haPlanLote = (l) => l.supPlan || l.supLote;
+function desglosePlan(lotes) {
+  const m = new Map();
+  lotes.forEach((l) => {
+    const c = l.cultivoPlan || "";
+    if (!m.has(c)) m.set(c, { cultivo: c, ha: 0, lotes: 0, sembrada: 0 });
+    const d = m.get(c);
+    d.ha += haPlanLote(l); d.lotes += 1;
+    if (c) d.sembrada += l.filas.filter((r) => r["Cultivo"] === c).reduce((s, r) => s + r["Sup Activa"], 0);
+  });
+  return Array.from(m.values()).sort((a, b) => (!a.cultivo) - (!b.cultivo) || b.ha - a.ha);
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +261,55 @@ const Titulo = ({ children, sub }) => (
 const SinDatos = ({ alto = 230, children }) => (
   <div style={{ height: alto, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--ink-soft)", fontSize: 13, textAlign: "center", padding: 12 }}>{children}</div>
 );
+// Franja apilada con la composición del plan (un tramo por cultivo planificado, gris = sin plan)
+const FranjaPlan = ({ desglose, colorPlan, ancho = "100%", alto = 6 }) => {
+  const total = desglose.reduce((s, d) => s + d.ha, 0);
+  if (!(total > 0)) return null;
+  return (
+    <div style={{ display: "flex", width: ancho, height: alto, borderRadius: 3, overflow: "hidden", background: "var(--line)" }}
+      title={desglose.map((d) => `${d.cultivo || "Sin plan"}: ${fmtNum(d.ha, 1)} ha`).join(" · ")}>
+      {desglose.map((d) => <div key={d.cultivo || SIN_PLAN} style={{ width: `${(d.ha / total) * 100}%`, background: colorPlan(d.cultivo) }} />)}
+    </div>
+  );
+};
+// Planificado contra sembrado por cultivo: barra clara = planificada, barra llena = sembrada activa
+const PlanVsSembrado = ({ items, colorPlan }) => {
+  if (!items.length) return <SinDatos alto={120}>Sin lotes.</SinDatos>;
+  const max = Math.max(...items.map((d) => Math.max(d.plan, d.sembrada)), 1);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 4 }}>
+      {items.map((d) => {
+        const color = colorPlan(d.cultivo);
+        return (
+          <div key={d.cultivo || SIN_PLAN}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontSize: 12.5, marginBottom: 3, gap: 8 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, color: d.cultivo ? undefined : "var(--ink-soft)" }}>
+                <Punto color={color} />{d.cultivo || "Sin plan"}
+                <span style={{ fontWeight: 400, color: "var(--ink-soft)", fontSize: 11 }}>· {d.lotes} {d.lotes === 1 ? "lote" : "lotes"}</span>
+              </span>
+              <span style={{ whiteSpace: "nowrap" }}>
+                {d.cultivo
+                  ? <><strong>{fmtNum(d.sembrada, 0)}</strong> de {fmtNum(d.plan, 0)} ha {d.plan > 0 && <span style={{ color: "var(--ink-soft)" }}>· {fmtNum(pct(d.sembrada, d.plan), 0)} %</span>}</>
+                  : <><strong>{fmtNum(d.plan, 0)}</strong> ha</>}
+              </span>
+            </div>
+            <div style={{ position: "relative", height: 10, background: "var(--line)", borderRadius: 3, overflow: "hidden" }}>
+              <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${(d.plan / max) * 100}%`, background: color, opacity: d.cultivo ? 0.35 : 0.8 }} />
+              {d.sembrada > 0 && <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${(d.sembrada / max) * 100}%`, background: color }} />}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+// Etiqueta del cultivo planificado de un lote: punto de color + nombre (gris "Sin plan" si no tiene)
+const EtiquetaPlan = ({ cultivo, variedad, colorPlan }) => (
+  <span title={cultivo && variedad ? `${cultivo} · ${variedad}` : undefined}
+    style={{ display: "inline-flex", alignItems: "center", gap: 5, color: cultivo ? undefined : "var(--ink-soft)" }}>
+    <Punto color={colorPlan(cultivo)} />{cultivo || "Sin plan"}
+  </span>
+);
 
 // ---------------------------------------------------------------------------
 // Componente principal
@@ -267,6 +335,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
   const [campo, setCampo] = useState("Todos");
   const [variedad, setVariedad] = useState("Todos");
   const [estado, setEstado] = useState("Todos");
+  const [cultivoPlan, setCultivoPlan] = useState("Todos");
 
   const [camposAbiertos, setCamposAbiertos] = useState({});
   const [seleccion, setSeleccion] = useState(null);
@@ -327,7 +396,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
       coloresGorrion = mapaColoresCultivos(cultivos);   // un Excel no trae colores: vuelve a la paleta
       setRows(all);
       setMeta({ fileName, updatedAt: new Date().toISOString(), rowCount: all.length, encabezado, cultivos });
-      setCultivo("Todos"); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); setBuscar("");
+      setCultivo("Todos"); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); setCultivoPlan("Todos"); setBuscar("");
       try { await persist(all, fileName, encabezado, cultivos); }
       catch (e) { setError(`El archivo se leyó, pero no se pudo guardar en la nube (${e.code || e.message}). Sólo lo ves en este navegador.`); }
     } catch (e) {
@@ -347,6 +416,8 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
   // ---------- Listas para filtros ----------
   const cultivos = useMemo(() => Array.from(new Set(rows.map((r) => r["Cultivo"]).filter(Boolean))).sort(), [rows]);
   const haySinCultivo = useMemo(() => rows.some((r) => !r["Cultivo"]), [rows]);
+  const cultivosPlan = useMemo(() => Array.from(new Set(rows.map((r) => r["Cultivo Plan"]).filter(Boolean))).sort(), [rows]);
+  const haySinPlan = useMemo(() => rows.some((r) => !r["Cultivo Plan"]), [rows]);
   const admins = useMemo(() => Array.from(new Set(rows.map((r) => r["Admin"]).filter(Boolean))).sort(), [rows]);
   const estados = useMemo(() => Array.from(new Set(rows.map((r) => r["Estado"]).filter(Boolean))).sort(), [rows]);
   const campos = useMemo(() => {
@@ -360,12 +431,15 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
   useEffect(() => { if (campo !== "Todos" && !campos.includes(campo)) setCampo("Todos"); }, [campos]); // eslint-disable-line
   useEffect(() => { if (variedad !== "Todos" && !variedades.includes(variedad)) setVariedad("Todos"); }, [variedades]); // eslint-disable-line
 
-  // Color fijo por cultivo (no cambia al filtrar)
+  // Color fijo por cultivo (no cambia al filtrar). Incluye los cultivos que sólo están planificados:
+  // primero los sembrados (mismo orden de siempre, así no cambian sus colores) y después los del plan.
   const colorDe = useMemo(() => {
     const m = {};
-    cultivos.forEach((c, i) => { m[c] = cultivoColor(c, i); });
+    [...cultivos, ...cultivosPlan.filter((c) => !cultivos.includes(c))].forEach((c, i) => { m[c] = cultivoColor(c, i); });
     return (c) => (c ? m[c] || "#6B5E4F" : GRIS_HABILITADO);
-  }, [cultivos]);
+  }, [cultivos, cultivosPlan]);
+  // Igual que colorDe, pero un lote sin cultivo planificado va en gris "sin plan"
+  const colorPlan = useCallback((c) => (c ? colorDe(c) : GRIS_SIN_PLAN), [colorDe]);
 
   // ---------- Filtrado fila a fila ----------
   const buscarQ = buscar.trim().toLowerCase();
@@ -375,9 +449,10 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     if (campo !== "Todos" && r["Campo"] !== campo) return false;
     if (variedad !== "Todos" && r["Variedad"] !== variedad) return false;
     if (estado !== "Todos" && r["Estado"] !== estado) return false;
-    if (buscarQ && !["Campo", "Lote", "Cultivo", "Variedad", "Admin", "Estado"].some((k) => str(r[k]).toLowerCase().includes(buscarQ))) return false;
+    if (cultivoPlan === SIN_PLAN ? r["Cultivo Plan"] : cultivoPlan !== "Todos" && r["Cultivo Plan"] !== cultivoPlan) return false;
+    if (buscarQ && !["Campo", "Lote", "Cultivo", "Variedad", "Admin", "Estado", "Cultivo Plan"].some((k) => str(r[k]).toLowerCase().includes(buscarQ))) return false;
     return true;
-  }), [rows, cultivo, admin, campo, variedad, estado, buscarQ]);
+  }), [rows, cultivo, admin, campo, variedad, estado, cultivoPlan, buscarQ]);
 
   const conCultivo = useMemo(() => filtered.filter((r) => r["Cultivo"]), [filtered]);
   const cultivosEnFiltro = useMemo(() => Array.from(new Set(conCultivo.map((r) => r["Cultivo"]))).sort(), [conCultivo]);
@@ -425,6 +500,8 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     t.campos = new Set(lotes.map((l) => l.campo)).size;
     t.lotesSinCultivo = lotes.filter((l) => !l.cultivos.length).length;
     t.porCultivo = cultivosEnFiltro.map((c) => ({ cultivo: c, ha: conCultivo.filter((r) => r["Cultivo"] === c).reduce((s, r) => s + r["Sup Activa"], 0) }));
+    t.plan = desglosePlan(lotes);
+    t.lotesSinPlan = lotes.filter((l) => !l.cultivoPlan).length;
     return t;
   }, [lotes, conCultivo, cultivosEnFiltro]);
 
@@ -445,6 +522,38 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
       return pt;
     });
   }, [conCultivo, cultivosEnFiltro]);
+
+  // Planificado contra sembrado, por cultivo: la superficie planificada de cada cultivo y lo sembrado
+  // de ese cultivo en cualquier lote (también los sembrados que no estaban en el plan). Al final, sin plan.
+  const planVsSembrado = useMemo(() => {
+    const m = new Map();
+    siembra.plan.filter((d) => d.cultivo).forEach((d) => m.set(d.cultivo, { cultivo: d.cultivo, plan: d.ha, lotes: d.lotes, sembrada: 0 }));
+    siembra.porCultivo.forEach((c) => {
+      if (!m.has(c.cultivo)) m.set(c.cultivo, { cultivo: c.cultivo, plan: 0, lotes: 0, sembrada: 0 });
+      m.get(c.cultivo).sembrada = c.ha;
+    });
+    const lista = Array.from(m.values()).sort((a, b) => b.plan - a.plan || b.sembrada - a.sembrada);
+    const sin = siembra.plan.find((d) => !d.cultivo);
+    if (sin) lista.push({ cultivo: "", plan: sin.ha, lotes: sin.lotes, sembrada: 0 });
+    return lista;
+  }, [siembra]);
+
+  // Plan de siembra por campo: hectáreas planificadas de cada cultivo (apiladas) y sin plan
+  const planPorCampo = useMemo(() => {
+    const m = new Map();
+    lotes.forEach((l) => {
+      if (!m.has(l.campo)) m.set(l.campo, { name: l.campo, total: 0 });
+      const o = m.get(l.campo);
+      const k = l.cultivoPlan || SIN_PLAN;
+      o[k] = (o[k] || 0) + haPlanLote(l); o.total += haPlanLote(l);
+    });
+    return Array.from(m.values()).sort((a, b) => b.total - a.total);
+  }, [lotes]);
+  const clavesPlan = useMemo(() => {
+    const ks = siembra.plan.filter((d) => d.cultivo).map((d) => d.cultivo);
+    if (siembra.plan.some((d) => !d.cultivo)) ks.push(SIN_PLAN);
+    return ks;
+  }, [siembra]);
 
   // Superficie activa por variedad (y habilitada sin cultivo)
   const haPorVariedad = useMemo(() => {
@@ -478,7 +587,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     lotes.forEach((l) => { if (!m.has(l.campo)) m.set(l.campo, []); m.get(l.campo).push(l); });
     return Array.from(m.entries()).map(([c, ls]) => {
       const t = ls.reduce((a, l) => ({ supLote: a.supLote + l.supLote, supPlan: a.supPlan + l.supPlan, activa: a.activa + l.activa, habilitada: a.habilitada + l.habilitada }), { supLote: 0, supPlan: 0, activa: 0, habilitada: 0 });
-      return { campo: c, lotes: ls.sort((a, b) => cmpLote(a.lote, b.lote)), tot: { ...t, pctSemb: pct(t.activa, t.supLote) } };
+      return { campo: c, lotes: ls.sort((a, b) => cmpLote(a.lote, b.lote)), plan: desglosePlan(ls), tot: { ...t, pctSemb: pct(t.activa, t.supLote) } };
     }).sort((a, b) => a.campo.localeCompare(b.campo));
   }, [lotes]);
 
@@ -601,6 +710,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     if (campo !== "Todos") filtros.push(["Campo", campo]);
     if (variedad !== "Todos") filtros.push(["Variedad", variedad]);
     if (estado !== "Todos") filtros.push(["Estado", estado]);
+    if (cultivoPlan !== "Todos") filtros.push(["Cultivo plan", cultivoPlan === SIN_PLAN ? "Sin plan" : cultivoPlan]);
     if (buscar.trim()) filtros.push(["Búsqueda", `"${buscar.trim()}"`]);
 
     const headS = ["Lote", "Estado", "Sup. lote", "Planificada", "Cultivo plan", "Sembrada activa", "Habilitada s/cult.", "% sembrado", "Cultivos"];
@@ -641,8 +751,8 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     });
   };
 
-  const resetFiltros = () => { setBuscar(""); setCultivo("Todos"); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); };
-  const hayFiltros = buscar !== "" || cultivo !== "Todos" || admin !== "Todos" || campo !== "Todos" || variedad !== "Todos" || estado !== "Todos";
+  const resetFiltros = () => { setBuscar(""); setCultivo("Todos"); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); setCultivoPlan("Todos"); };
+  const hayFiltros = buscar !== "" || cultivo !== "Todos" || admin !== "Todos" || campo !== "Todos" || variedad !== "Todos" || estado !== "Todos" || cultivoPlan !== "Todos";
 
   // -------------------------------------------------------------------------
   // Paneles de detalle
@@ -657,11 +767,12 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
 
   const PanelLote = ({ l }) => (
     <tr>
-      <td colSpan={9} style={{ padding: 0 }}>
+      <td colSpan={10} style={{ padding: 0 }}>
         <div style={{ margin: "0 0 4px 32px", padding: 16, background: "var(--paper-raised)", borderLeft: "3px solid var(--green)", borderRadius: "0 0 8px 8px" }}>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 8, marginBottom: 14 }}>
             <KpiChico label="Superficie del lote" val={`${fmtNum(l.supLote, 1)} ha`} sub={l.admins.join(", ")} />
-            <KpiChico label="Planificada" val={`${fmtNum(l.supPlan, 1)} ha`} sub={l.cultivoPlan ? `${l.cultivoPlan}${l.variedadPlan ? " · " + l.variedadPlan : ""}` : "Sin cultivo planificado"} />
+            <KpiChico label="Planificada" val={`${fmtNum(l.supPlan, 1)} ha`} color={l.cultivoPlan ? colorDe(l.cultivoPlan) : undefined}
+              sub={l.cultivoPlan ? `${l.cultivoPlan}${l.variedadPlan ? " · " + l.variedadPlan : ""}` : "Sin cultivo planificado"} />
             <KpiChico label="Sembrada activa" val={`${fmtNum(l.activa, 1)} ha`} sub={l.superp > 0.005 ? `Sembradas ${fmtNum(l.semb, 1)} ha · superpuestas ${fmtNum(l.superp, 1)} ha` : `${fmtNum(l.pctSemb, 1)} % del lote`} color="var(--green)" />
             <KpiChico label="Habilitada sin cultivo" val={`${fmtNum(l.habilitada, 1)} ha`} sub={`Libre: ${fmtNum(l.libre, 1)} ha`} />
           </div>
@@ -787,7 +898,10 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     <>
       <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 12, marginBottom: 20 }}>
         <Kpi label="Superficie de los lotes" value={`${fmtNum(siembra.supLote, 0)} ha`} sub={`${siembra.campos} ${siembra.campos === 1 ? "campo" : "campos"} · ${siembra.lotes} ${siembra.lotes === 1 ? "lote" : "lotes"}`} />
-        <Kpi label="Planificada" value={`${fmtNum(siembra.supPlan, 0)} ha`} sub={`${fmtNum(pct(siembra.supPlan, siembra.supLote), 1)} % de la superficie`} />
+        <Kpi label="Planificada" value={`${fmtNum(siembra.supPlan, 0)} ha`}
+          sub={`${fmtNum(pct(siembra.supPlan, siembra.supLote), 1)} % de la superficie${siembra.lotesSinPlan ? ` · ${siembra.lotesSinPlan} ${siembra.lotesSinPlan === 1 ? "lote" : "lotes"} sin plan` : ""}`}>
+          <div style={{ marginTop: 6 }}><FranjaPlan desglose={siembra.plan} colorPlan={colorPlan} /></div>
+        </Kpi>
         <Kpi label="Sembrada activa" value={`${fmtNum(siembra.activa, 0)} ha`}
           sub={siembra.superp > 0.005 ? `${fmtNum(siembra.semb, 0)} ha sembradas · ${fmtNum(siembra.superp, 0)} superpuestas` : `${fmtNum(siembra.semb, 0)} ha sembradas`} />
         <Kpi label="Avance de siembra" value={`${fmtNum(siembra.pctSemb, 1)} %`} sub={`${fmtNum(siembra.habilitada, 0)} ha habilitadas sin cultivo · ${fmtNum(siembra.libre, 0)} libres`}>
@@ -841,6 +955,31 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
         </div>
       </div>
 
+      <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(340px,1fr))", gap: 14, marginBottom: 14 }}>
+        <div className="agri-card" style={{ padding: 16 }}>
+          <Titulo sub="Barra clara: superficie planificada · barra llena: sembrada activa de ese cultivo">Planificado y sembrado por cultivo</Titulo>
+          <PlanVsSembrado items={planVsSembrado} colorPlan={colorPlan} />
+        </div>
+        <div className="agri-card" style={{ padding: 16 }}>
+          <Titulo sub="Hectáreas planificadas de cada cultivo, por campo. Gris: lotes sin cultivo planificado">Plan de siembra por campo (ha)</Titulo>
+          <ResponsiveContainer width="100%" height={Math.max(170, planPorCampo.length * 36 + 70)}>
+            <BarChart data={planPorCampo} layout="vertical" margin={{ left: 0, right: 10 }} barCategoryGap={6} maxBarSize={34}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#DCD2B8" horizontal={false} />
+              <XAxis type="number" tick={{ fontSize: 11, fill: "#6B5E4F" }} tickFormatter={(v) => fmtNum(v)} axisLine={false} tickLine={false} />
+              <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 11, fill: "#2B2118" }} axisLine={false} tickLine={false} />
+              <Tooltip content={<BarrasHaTooltip />} cursor={{ fill: "rgba(107,94,79,0.08)" }} />
+              <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendText} />
+              {clavesPlan.map((k, i) => (
+                <Bar key={k} dataKey={k} name={k === SIN_PLAN ? "Sin plan" : k} stackId="p" fill={k === SIN_PLAN ? GRIS_SIN_PLAN : colorDe(k)} stroke="#FCFAF2" strokeWidth={1}
+                  radius={i === clavesPlan.length - 1 ? [0, 3, 3, 0] : undefined}>
+                  <LabelList dataKey={k} content={<HorizontalBarLabel />} />
+                </Bar>
+              ))}
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
       <div data-pdf="resumen" className="agri-card" style={{ padding: 16, marginBottom: 14 }}>
         <Titulo sub="Hectáreas activas por variedad, agrupadas por cultivo">Superficie por variedad</Titulo>
         {haPorVariedad.length === 0 ? <SinDatos alto={120}>Sin superficie sembrada.</SinDatos> : (
@@ -868,16 +1007,16 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
           </div>
         </div>
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 820 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 920 }}>
             <thead>
               <tr>
-                {[["Campo / Lote", "left"], ["Estado", "left"], ["Sup. lote", "right"], ["Planificada", "right"], ["Sembrada activa", "right"], ["Habilitada s/cult.", "right"], ["% sembrado", "right"], ["Cultivos", "left"], ["", "center"]].map(([h, a], i) => (
+                {[["Campo / Lote", "left"], ["Estado", "left"], ["Cultivo plan", "left"], ["Sup. lote", "right"], ["Planificada", "right"], ["Sembrada activa", "right"], ["Habilitada s/cult.", "right"], ["% sembrado", "right"], ["Cultivos", "left"], ["", "center"]].map(([h, a], i) => (
                   <th key={i} className="agri-th" style={{ textAlign: a, cursor: "default", width: h ? undefined : 30 }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {tablaSiembra.map(({ campo: c, lotes: ls, tot: t }) => {
+              {tablaSiembra.map(({ campo: c, lotes: ls, plan: pl, tot: t }) => {
                 const abierto = !!camposAbiertos[c];
                 const celdaG = { padding: "10px 12px", fontWeight: 700, fontSize: 13, textAlign: "right" };
                 return (
@@ -887,6 +1026,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
                         <span style={{ color: "var(--ink-soft)", fontSize: 12, marginRight: 6 }}>{abierto ? "▾" : "▸"}</span>
                         {c} <span style={{ fontWeight: 400, color: "var(--ink-soft)", fontSize: 12 }}>· {ls.length} lotes</span>
                       </td>
+                      <td style={{ padding: "10px 12px" }}><FranjaPlan desglose={pl} colorPlan={colorPlan} ancho={90} /></td>
                       <td style={celdaG}>{fmtNum(t.supLote, 1)}</td>
                       <td style={celdaG}>{fmtNum(t.supPlan, 1)}</td>
                       <td style={celdaG}>{fmtNum(t.activa, 1)}</td>
@@ -904,6 +1044,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
                               {l.superp > 0.005 && <span title="Con superficie superpuesta (resiembra)" style={{ marginLeft: 6, fontSize: 10, color: "var(--gold)", border: "1px solid var(--gold)", borderRadius: 3, padding: "0 3px" }}>R</span>}
                             </td>
                             <td className="agri-td" style={{ fontSize: 12, color: "var(--ink-soft)" }}>{l.estados.join(", ")}</td>
+                            <td className="agri-td" style={{ fontSize: 12 }}><EtiquetaPlan cultivo={l.cultivoPlan} variedad={l.variedadPlan} colorPlan={colorPlan} /></td>
                             <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(l.supLote, 1)}</td>
                             <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(l.supPlan, 1)}</td>
                             <td className="agri-td" style={{ textAlign: "right", fontWeight: 600 }}>{fmtNum(l.activa, 1)}</td>
@@ -920,13 +1061,13 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
                         </React.Fragment>
                       );
                     })}
-                    <tr><td colSpan={9} style={{ height: 4 }} /></tr>
+                    <tr><td colSpan={10} style={{ height: 4 }} /></tr>
                   </React.Fragment>
                 );
               })}
               <tr style={{ borderTop: "2px solid var(--line)" }}>
-                {["Total", "", fmtNum(siembra.supLote, 1), fmtNum(siembra.supPlan, 1), fmtNum(siembra.activa, 1), fmtNum(siembra.habilitada, 1)].map((v, i) => (
-                  <td key={i} style={{ padding: "10px 12px", fontWeight: 700, fontSize: 13, textAlign: i >= 2 ? "right" : "left" }}>{v}</td>
+                {["Total", "", "", fmtNum(siembra.supLote, 1), fmtNum(siembra.supPlan, 1), fmtNum(siembra.activa, 1), fmtNum(siembra.habilitada, 1)].map((v, i) => (
+                  <td key={i} style={{ padding: "10px 12px", fontWeight: 700, fontSize: 13, textAlign: i >= 3 ? "right" : "left" }}>{v}</td>
                 ))}
                 <td style={{ padding: "10px 12px", fontWeight: 700, fontSize: 13 }}><Barra valor={siembra.pctSemb} /></td>
                 <td /><td />
@@ -935,7 +1076,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
           </table>
         </div>
         <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 8 }}>
-          Superficie del lote y planificada: una vez por lote. Habilitada s/cult. = habilitada para sembrar, todavía sin cultivo.
+          Superficie del lote y planificada: una vez por lote. Cultivo plan: el planificado en Gorrión (gris = sin plan). Habilitada s/cult. = habilitada para sembrar, todavía sin cultivo.
           <span style={{ color: "var(--gold)", border: "1px solid var(--gold)", borderRadius: 3, padding: "0 3px", margin: "0 4px" }}>R</span>
           lote con superficie superpuesta (resiembra).
         </div>
@@ -1138,7 +1279,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
   const modoMovil = useModoMovil();
   const pdfMovil = usePdfMovil(exportarPDF);
   const [filtrosMovil, setFiltrosMovil] = useState(false);
-  const nFiltrosMovil = [admin, campo, variedad, estado].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0);
+  const nFiltrosMovil = [admin, campo, variedad, estado, cultivoPlan].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0);
   const txtRinde = (v) => (v === null ? "—" : `${fmtNum(v)} kg/ha`);
 
   const movilSiembra = (
@@ -1150,6 +1291,15 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
         <MKpi label="Avance de siembra" valor={`${fmtNum(siembra.pctSemb, 1)} %`} barra={siembra.pctSemb} />
         <MKpi label="Habilitada sin cultivo" valor={`${fmtNum(siembra.habilitada, 0)} ha`} sub={`${fmtNum(siembra.libre, 0)} ha libres`} />
       </MKpis>
+      <MTarjeta titulo="Plan de siembra por cultivo" sub="Hectáreas planificadas y cuánto se sembró de cada cultivo">
+        <MBarras vacio="Sin lotes"
+          items={planVsSembrado.filter((d) => d.plan > 0).map((d) => ({
+            key: d.cultivo || SIN_PLAN, label: d.cultivo || "Sin plan", valor: d.plan, texto: `${fmtNum(d.plan, 0)} ha`, color: colorPlan(d.cultivo),
+            detalle: d.cultivo
+              ? `${d.lotes} ${d.lotes === 1 ? "lote" : "lotes"} · ${fmtNum(d.sembrada, 0)} ha sembradas (${fmtNum(pct(d.sembrada, d.plan), 0)} %)`
+              : `${d.lotes} ${d.lotes === 1 ? "lote" : "lotes"} sin cultivo planificado`,
+          }))} />
+      </MTarjeta>
       <MTarjeta titulo="Sembrada por cultivo" sub="Hectáreas activas">
         <MBarras vacio="Sin siembras"
           items={[
@@ -1158,17 +1308,20 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
             ...(siembra.habilitada > 0 ? [{ key: "__hab", label: "Habilitado sin cultivo", valor: siembra.habilitada, texto: `${fmtNum(siembra.habilitada, 0)} ha`, color: GRIS_HABILITADO }] : []),
           ]} />
       </MTarjeta>
-      <MTarjeta titulo="Siembra por campo" sub="Sembrada activa sobre la superficie de los lotes. Tocá un campo para ver sus lotes.">
+      <MTarjeta titulo="Siembra por campo" sub="Sembrada activa sobre la superficie de los lotes. Los puntos son los cultivos planificados. Tocá un campo para ver sus lotes.">
         <MLista items={tablaSiembra.map((g) => ({
-          key: g.campo, titulo: g.campo,
+          key: g.campo, titulo: g.campo, colores: g.plan.map((d) => colorPlan(d.cultivo)),
           sub: `${g.lotes.length} ${g.lotes.length === 1 ? "lote" : "lotes"} · ${fmtNum(g.tot.supLote, 0)} ha`,
           valor: `${fmtNum(g.tot.pctSemb, 1)} %`, valorSub: `${fmtNum(g.tot.activa, 0)} ha`, pct: g.tot.pctSemb,
           contenido: () => (
             <MLista limite={10} textoMas="Ver todos los lotes" items={g.lotes.map((l) => ({
               key: l.key, titulo: `Lote ${l.lote}${l.superp > 0.005 ? " (R)" : ""}`,
-              // Punto con el color del cultivo, como en Cosecha (gris si el lote está solo habilitado)
-              colores: l.cultivos.length ? l.cultivos.map((c) => colorDe(c)) : [GRIS_HABILITADO],
-              sub: `${l.cultivos.length ? l.cultivos.join(", ") : "Sin cultivo"}${l.habilitada > 0 ? ` · ${fmtNum(l.habilitada, 1)} ha habilitadas` : ""}`,
+              // Punto con el color del cultivo sembrado, como en Cosecha. Si todavía no tiene cultivo,
+              // el del cultivo planificado (gris "sin plan" si tampoco tiene plan).
+              colores: l.cultivos.length ? l.cultivos.map((c) => colorDe(c)) : [colorPlan(l.cultivoPlan)],
+              sub: l.cultivos.length
+                ? `${l.cultivos.join(", ")}${l.cultivoPlan && !l.cultivos.includes(l.cultivoPlan) ? ` · plan ${l.cultivoPlan}` : ""}${l.habilitada > 0 ? ` · ${fmtNum(l.habilitada, 1)} ha habilitadas` : ""}`
+                : `${l.cultivoPlan ? `Plan: ${l.cultivoPlan}` : "Sin plan"} · sin sembrar`,
               valor: `${fmtNum(l.activa, 1)} ha`, valorSub: `${fmtNum(l.pctSemb, 0)} % de ${fmtNum(l.supLote, 1)}`, pct: l.pctSemb,
             }))} />
           ),
@@ -1234,7 +1387,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
       <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF)} onPdf={pdfMovil.pedir}
         filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
       <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
-        onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); }}>
+        onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); setCultivoPlan("Todos"); }}>
         <MCampoFiltro label="Campo">
           <select className="agri-select" value={campo} onChange={(e) => setCampo(e.target.value)}>
             <option value="Todos">Todos los campos</option>
@@ -1260,6 +1413,15 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
             <select className="agri-select" value={estado} onChange={(e) => setEstado(e.target.value)}>
               <option value="Todos">Todos los estados</option>
               {estados.map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </MCampoFiltro>
+        )}
+        {(cultivosPlan.length > 0 || haySinPlan) && (
+          <MCampoFiltro label="Cultivo plan">
+            <select className="agri-select" value={cultivoPlan} onChange={(e) => setCultivoPlan(e.target.value)}>
+              <option value="Todos">Todos los planes</option>
+              {cultivosPlan.map((v) => <option key={v} value={v}>{v}</option>)}
+              {haySinPlan && <option value={SIN_PLAN}>Sin plan</option>}
             </select>
           </MCampoFiltro>
         )}
@@ -1349,6 +1511,13 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
                 <select className="agri-select" value={estado} onChange={(e) => setEstado(e.target.value)}>
                   <option value="Todos">Todos los estados</option>
                   {estados.map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>
+              )}
+              {(cultivosPlan.length > 0 || haySinPlan) && (
+                <select className="agri-select" value={cultivoPlan} onChange={(e) => setCultivoPlan(e.target.value)}>
+                  <option value="Todos">Todos los planes</option>
+                  {cultivosPlan.map((v) => <option key={v} value={v}>Plan: {v}</option>)}
+                  {haySinPlan && <option value={SIN_PLAN}>Sin plan</option>}
                 </select>
               )}
               {hayFiltros && <button className="agri-btn agri-btn-outline" onClick={resetFiltros}><X size={13} /> Limpiar</button>}
