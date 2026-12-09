@@ -1,5 +1,5 @@
 # Al unir cambios a main, publica el sitio en Firebase Hosting
-# (https://costosagricolas-c3179.web.app). El sitio de GitHub Pages
+# (https://tablerosgorrion.web.app). El sitio de GitHub Pages
 # sigue publicándose aparte con deploy.yml.
 name: Publicar en Firebase (main)
 
