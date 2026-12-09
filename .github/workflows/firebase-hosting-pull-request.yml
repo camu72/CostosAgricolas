@@ -1,0 +1,32 @@
+# Publica una vista previa de cada PR en Firebase Hosting y deja el enlace
+# como comentario en el PR. La vista previa vence a los 7 días.
+name: Vista previa en Firebase (PR)
+
+on: pull_request
+
+permissions:
+  checks: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  build_and_preview:
+    # Los PR que vienen de forks no tienen acceso al secreto.
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci && npm run build
+
+      - uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_COSTOSAGRICOLAS_C3179 }}
+          projectId: costosagricolas-c3179
+          expires: 7d
