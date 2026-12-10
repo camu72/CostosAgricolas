@@ -23,8 +23,8 @@ import { leerFilasArchivo, leerEncabezado, leerCultivos, mapaColoresCultivos, co
 //   - "Actualizar datos" con el Excel que exporta Gorrión.
 // Reglas de cálculo acordadas con el usuario (17/11/2026):
 //   - Sup Lote se repite en cada fila del lote: se cuenta UNA vez por Campo + Lote.
-//   - Sup Plan se repite en las filas de un mismo Estado; el plan del lote es la suma entre estados
-//     (10/12/2026: lote con 55 ha "Cultivado" + 27,1 ha "Planificado" = 82,1 ha planificadas).
+//   - Sup Plan NO se repite: cada fila trae su parte del plan y el plan del lote es la suma de las filas
+//     (10/12/2026: 55 "Cultivado" + 27,1 "Planificado" = 82,1; resiembra 28,13 + 3,57 = 31,7).
 //   - Fila sin Cultivo = habilitación del lote: Siembra y Sup Semb. son fecha y superficie habilitadas.
 //   - 0 y vacío significan lo mismo.
 //   - Rinde = Neto (O) / Sup Trilla., sólo con superficie trillada; si no hay, el rinde queda vacío.
@@ -147,17 +147,20 @@ function sumarCosecha(rows) {
 }
 
 // Plan de siembra de un conjunto de lotes, por "Cultivo Plan" ("" = sin plan).
-// Superficie planificada = Sup Plan del lote (si viene en 0, la del lote). "sembrada" = ha activas
-// del mismo cultivo en esos lotes (lo sembrado conforme al plan).
+// Superficie planificada = suma de Sup Plan de las filas del lote, por cultivo del plan (si el lote
+// no trae Sup Plan, va la superficie del lote sin plan). "sembrada" = ha activas del mismo cultivo
+// en esos lotes (lo sembrado conforme al plan).
 const haPlanLote = (l) => l.supPlan || l.supLote;
+const planDelLote = (l) => (l.planPorCultivo.size ? Array.from(l.planPorCultivo.entries()) : [[l.cultivoPlan || "", l.supLote]]);
 function desglosePlan(lotes) {
   const m = new Map();
   lotes.forEach((l) => {
-    const c = l.cultivoPlan || "";
-    if (!m.has(c)) m.set(c, { cultivo: c, ha: 0, lotes: 0, sembrada: 0 });
-    const d = m.get(c);
-    d.ha += haPlanLote(l); d.lotes += 1;
-    if (c) d.sembrada += l.filas.filter((r) => r["Cultivo"] === c).reduce((s, r) => s + r["Sup Activa"], 0);
+    planDelLote(l).forEach(([c, ha]) => {
+      if (!m.has(c)) m.set(c, { cultivo: c, ha: 0, lotes: 0, sembrada: 0 });
+      const d = m.get(c);
+      d.ha += ha; d.lotes += 1;
+      if (c) d.sembrada += l.filas.filter((r) => r["Cultivo"] === c).reduce((s, r) => s + r["Sup Activa"], 0);
+    });
   });
   return Array.from(m.values()).sort((a, b) => (!a.cultivo) - (!b.cultivo) || b.ha - a.ha);
 }
@@ -498,20 +501,23 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     const m = new Map();
     filtered.forEach((r) => {
       const key = `${r["Campo"]}||${r["Lote"]}`;
-      if (!m.has(key)) m.set(key, { key, campo: r["Campo"], lote: r["Lote"], admins: new Set(), estados: new Set(), planPorEstado: new Map(), supLote: 0, supPlan: 0, cultivoPlan: "", variedadPlan: "", filas: [] });
+      if (!m.has(key)) m.set(key, { key, campo: r["Campo"], lote: r["Lote"], admins: new Set(), estados: new Set(), planPorCultivo: new Map(), supLote: 0, supPlan: 0, cultivoPlan: "", variedadPlan: "", filas: [] });
       const l = m.get(key);
       l.filas.push(r);
       if (r["Admin"]) l.admins.add(r["Admin"]);
       if (r["Estado"]) l.estados.add(r["Estado"]);
       if (!l.supLote && r["Sup Lote"]) l.supLote = r["Sup Lote"];
-      // Gorrión parte el plan del lote por estado (p. ej. "Cultivado" 55 ha y "Planificado" 27,1 ha
-      // pendientes): Sup Plan se repite en las filas de un mismo estado y se suma entre estados.
-      const est = r["Estado"] || "";
-      if (r["Sup Plan"] && !l.planPorEstado.get(est)) l.planPorEstado.set(est, r["Sup Plan"]);
+      // Gorrión parte el plan del lote entre sus filas: cada siembra lleva la parte del plan que
+      // cubre (su Sup Activa) y la fila "Planificado" lo que falta sembrar. El plan del lote es la suma.
+      // Ej.: L7 55 "Cultivado" + 27,1 "Planificado" = 82,1; lote 25 con resiembra 28,13 + 3,57 = 31,7.
+      if (r["Sup Plan"]) {
+        l.supPlan += r["Sup Plan"];
+        const cp = r["Cultivo Plan"] || "";
+        l.planPorCultivo.set(cp, (l.planPorCultivo.get(cp) || 0) + r["Sup Plan"]);
+      }
       if (!l.cultivoPlan && r["Cultivo Plan"]) { l.cultivoPlan = r["Cultivo Plan"]; l.variedadPlan = r["Variedad Plan"]; }
     });
-    return Array.from(m.values()).map(({ planPorEstado, ...l }) => {
-      l.supPlan = Array.from(planPorEstado.values()).reduce((s, v) => s + v, 0);
+    return Array.from(m.values()).map((l) => {
       const sembrada = l.filas.filter((r) => r["Cultivo"]);
       const habil = l.filas.filter((r) => !r["Cultivo"]);
       const activa = sembrada.reduce((s, r) => s + r["Sup Activa"], 0);
@@ -584,8 +590,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     lotes.forEach((l) => {
       if (!m.has(l.campo)) m.set(l.campo, { name: l.campo, total: 0 });
       const o = m.get(l.campo);
-      const k = l.cultivoPlan || SIN_PLAN;
-      o[k] = (o[k] || 0) + haPlanLote(l); o.total += haPlanLote(l);
+      planDelLote(l).forEach(([c, ha]) => { const k = c || SIN_PLAN; o[k] = (o[k] || 0) + ha; o.total += ha; });
     });
     return Array.from(m.values()).sort((a, b) => b.total - a.total);
   }, [lotes]);
