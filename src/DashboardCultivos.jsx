@@ -275,33 +275,44 @@ const FranjaPlan = ({ desglose, colorPlan, ancho = "100%", alto = 6 }) => {
   );
 };
 // Planificado contra sembrado por cultivo: barra clara = planificada, barra llena = sembrada activa
-const PlanVsSembrado = ({ items, colorPlan }) => {
+// Planificado contra sembrado por cultivo. El largo de la barra es la superficie planificada
+// (tono claro del color del cultivo) y la parte sembrada va llena; sin fondo gris de ancho completo.
+// Nombre a la izquierda; a la derecha "% · sembrada / planificada ha". Tocar una fila filtra por ese cultivo planificado.
+const PlanVsSembrado = ({ items, colorPlan, onElegir }) => {
   if (!items.length) return <SinDatos alto={120}>Sin lotes.</SinDatos>;
   const max = Math.max(...items.map((d) => Math.max(d.plan, d.sembrada)), 1);
+  const ancho = (v) => `${Math.max(0, (v / max) * 100)}%`;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 4 }}>
-      {items.map((d) => {
-        const color = colorPlan(d.cultivo);
-        return (
-          <div key={d.cultivo || SIN_PLAN}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontSize: 12.5, marginBottom: 3, gap: 8 }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, color: d.cultivo ? undefined : "var(--ink-soft)" }}>
-                <Punto color={color} />{d.cultivo || "Sin plan"}
-                <span style={{ fontWeight: 400, color: "var(--ink-soft)", fontSize: 11 }}>· {d.lotes} {d.lotes === 1 ? "lote" : "lotes"}</span>
+    <div style={{ marginTop: 4 }}>
+      <div style={{ display: "flex", gap: 14, alignItems: "center", fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 12, flexWrap: "wrap" }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><span style={{ width: 14, height: 8, borderRadius: 2, background: "var(--ink-soft)", opacity: 0.6 }} />Sembrado</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><span style={{ width: 14, height: 8, borderRadius: 2, background: "var(--ink-soft)", opacity: 0.18 }} />Pendiente</span>
+        {onElegir && <span>Tocá un cultivo para filtrar</span>}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(70px,auto) 1fr auto", columnGap: 12, rowGap: 10, alignItems: "center" }}>
+        {items.map((d) => {
+          const color = colorPlan(d.cultivo);
+          const elegir = onElegir ? () => onElegir(d.cultivo) : undefined;
+          const filaProps = { onClick: elegir, style: { cursor: elegir ? "pointer" : undefined } };
+          const titulo = `${d.cultivo || "Sin plan"} · ${d.lotes} ${d.lotes === 1 ? "lote" : "lotes"}`;
+          return (
+            <React.Fragment key={d.cultivo || SIN_PLAN}>
+              <span {...filaProps} title={titulo} style={{ ...filaProps.style, display: "inline-flex", alignItems: "center", gap: 7, fontSize: 13, color: d.cultivo ? "var(--ink)" : "var(--ink-soft)", whiteSpace: "nowrap" }}>
+                <span style={{ width: 9, height: 9, borderRadius: "50%", background: color, flex: "0 0 auto" }} />{d.cultivo || "Sin plan"}
               </span>
-              <span style={{ whiteSpace: "nowrap" }}>
+              <div {...filaProps} title={titulo} style={{ ...filaProps.style, position: "relative", height: 16 }}>
+                <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: ancho(Math.max(d.plan, d.sembrada)), background: color, opacity: 0.28, borderRadius: 3 }} />
+                {d.sembrada > 0 && <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: ancho(d.sembrada), background: color, opacity: 0.9, borderRadius: 3 }} />}
+              </div>
+              <span {...filaProps} style={{ ...filaProps.style, fontSize: 12.5, whiteSpace: "nowrap", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                 {d.cultivo
-                  ? <><strong>{fmtNum(d.sembrada, 0)}</strong> de {fmtNum(d.plan, 0)} ha {d.plan > 0 && <span style={{ color: "var(--ink-soft)" }}>· {fmtNum(pct(d.sembrada, d.plan), 0)} %</span>}</>
-                  : <><strong>{fmtNum(d.plan, 0)}</strong> ha</>}
+                  ? <><strong>{fmtNum(pct(d.sembrada, d.plan), 1)}%</strong> <span style={{ color: "var(--ink-soft)" }}>· {fmtNum(d.sembrada, 1)} / {fmtNum(d.plan, 1)} ha</span></>
+                  : <span style={{ color: "var(--ink-soft)" }}>{fmtNum(d.plan, 1)} ha sin plan</span>}
               </span>
-            </div>
-            <div style={{ position: "relative", height: 10, background: "var(--line)", borderRadius: 3, overflow: "hidden" }}>
-              <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${(d.plan / max) * 100}%`, background: color, opacity: d.cultivo ? 0.35 : 0.8 }} />
-              {d.sembrada > 0 && <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${(d.sembrada / max) * 100}%`, background: color }} />}
-            </div>
-          </div>
-        );
-      })}
+            </React.Fragment>
+          );
+        })}
+      </div>
     </div>
   );
 };
@@ -984,8 +995,9 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
 
       <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(340px,1fr))", gap: 14, marginBottom: 14 }}>
         <div className="agri-card" style={{ padding: 16 }}>
-          <Titulo sub="Barra clara: superficie planificada · barra llena: sembrada activa de ese cultivo">Planificado y sembrado por cultivo</Titulo>
-          <PlanVsSembrado items={planVsSembrado} colorPlan={colorPlan} />
+          <Titulo>Planificado y sembrado por cultivo</Titulo>
+          <PlanVsSembrado items={planVsSembrado} colorPlan={colorPlan}
+            onElegir={(c) => setCultivoPlan((v) => { const k = c || SIN_PLAN; return v === k ? "Todos" : k; })} />
         </div>
         <div className="agri-card" style={{ padding: 16 }}>
           <Titulo sub="Hectáreas planificadas de cada cultivo, por campo. Gris: lotes sin cultivo planificado">Plan de siembra por campo (ha)</Titulo>
