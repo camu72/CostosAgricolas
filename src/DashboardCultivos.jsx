@@ -289,9 +289,9 @@ const PlanVsSembrado = ({ items, colorPlan, onElegir }) => {
         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><span style={{ width: 14, height: 8, borderRadius: 2, background: "var(--ink-soft)", opacity: 0.18 }} />Pendiente</span>
         {onElegir && <span>Tocá un cultivo para filtrar</span>}
       </div>
-      {/* Separación vertical: cada fila mide entre 30 y 56 px y crece para ocupar el alto de la tarjeta
-          (que se estira a la par de la tarjeta vecina); con pocos cultivos no pasa de 56 px. */}
-      <div style={{ flex: 1, display: "grid", gridTemplateColumns: "minmax(70px,auto) 1fr auto", gridAutoRows: "minmax(30px, 56px)", columnGap: 12, alignItems: "center" }}>
+      {/* Separación vertical: cada fila mide entre 28 y 44 px y crece para ocupar el alto de la tarjeta
+          (que se estira a la par de la tarjeta vecina); con pocos cultivos no pasa de 44 px. */}
+      <div style={{ flex: 1, display: "grid", gridTemplateColumns: "minmax(70px,auto) 1fr auto", gridAutoRows: "minmax(28px, 44px)", columnGap: 12, alignItems: "center" }}>
         {items.map((d) => {
           const color = colorPlan(d.cultivo);
           const elegir = onElegir ? () => onElegir(d.cultivo) : undefined;
