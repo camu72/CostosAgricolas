@@ -283,13 +283,15 @@ const PlanVsSembrado = ({ items, colorPlan, onElegir }) => {
   const max = Math.max(...items.map((d) => Math.max(d.plan, d.sembrada)), 1);
   const ancho = (v) => `${Math.max(0, (v / max) * 100)}%`;
   return (
-    <div style={{ marginTop: 4 }}>
+    <div style={{ marginTop: 4, flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
       <div style={{ display: "flex", gap: 14, alignItems: "center", fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 12, flexWrap: "wrap" }}>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><span style={{ width: 14, height: 8, borderRadius: 2, background: "var(--ink-soft)", opacity: 0.6 }} />Sembrado</span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><span style={{ width: 14, height: 8, borderRadius: 2, background: "var(--ink-soft)", opacity: 0.18 }} />Pendiente</span>
         {onElegir && <span>Tocá un cultivo para filtrar</span>}
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(70px,auto) 1fr auto", columnGap: 12, rowGap: 10, alignItems: "center" }}>
+      {/* Separación vertical: cada fila mide entre 30 y 56 px y crece para ocupar el alto de la tarjeta
+          (que se estira a la par de la tarjeta vecina); con pocos cultivos no pasa de 56 px. */}
+      <div style={{ flex: 1, display: "grid", gridTemplateColumns: "minmax(70px,auto) 1fr auto", gridAutoRows: "minmax(30px, 56px)", columnGap: 12, alignItems: "center" }}>
         {items.map((d) => {
           const color = colorPlan(d.cultivo);
           const elegir = onElegir ? () => onElegir(d.cultivo) : undefined;
@@ -994,7 +996,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
       </div>
 
       <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(340px,1fr))", gap: 14, marginBottom: 14 }}>
-        <div className="agri-card" style={{ padding: 16 }}>
+        <div className="agri-card" style={{ padding: 16, display: "flex", flexDirection: "column" }}>
           <Titulo>Planificado y sembrado por cultivo</Titulo>
           <PlanVsSembrado items={planVsSembrado} colorPlan={colorPlan}
             onElegir={(c) => setCultivoPlan((v) => { const k = c || SIN_PLAN; return v === k ? "Todos" : k; })} />
