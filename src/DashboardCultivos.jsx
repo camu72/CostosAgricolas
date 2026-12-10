@@ -303,6 +303,21 @@ const PlanVsSembrado = ({ items, colorPlan }) => {
     </div>
   );
 };
+// Fila de filtros por cultivo: chips con el cuadrito de color de cada cultivo.
+// opciones: [clave, etiqueta, color?] ("Todos" va sin color).
+const ChipsCultivo = ({ titulo, opciones, valor, onChange }) => (
+  <div>
+    <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 6 }}>{titulo}</div>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+      {opciones.map(([k, l, color]) => (
+        <button key={k} className="agri-chip agri-chip-color" data-active={valor === k} onClick={() => onChange(k)}>
+          {color && <span className="agri-chip-cuadro" style={{ background: color }} />}{l}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
 // Etiqueta del cultivo planificado de un lote: punto de color + nombre (gris "Sin plan" si no tiene)
 const EtiquetaPlan = ({ cultivo, variedad, colorPlan }) => (
   <span title={cultivo && variedad ? `${cultivo} · ${variedad}` : undefined}
@@ -440,6 +455,12 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
   }, [cultivos, cultivosPlan]);
   // Igual que colorDe, pero un lote sin cultivo planificado va en gris "sin plan"
   const colorPlan = useCallback((c) => (c ? colorDe(c) : GRIS_SIN_PLAN), [colorDe]);
+  // Opciones de los filtros con chips de color: cultivo sembrado y cultivo planificado
+  const opcionesCultivo = useMemo(() => [["Todos", "Todos"], ...cultivos.map((c) => [c, c, colorDe(c)]),
+    ...(haySinCultivo ? [[SIN_CULTIVO, "Sin cultivo", GRIS_HABILITADO]] : [])], [cultivos, haySinCultivo, colorDe]);
+  const opcionesPlan = useMemo(() => [["Todos", "Todos"], ...cultivosPlan.map((c) => [c, c, colorDe(c)]),
+    ...(haySinPlan ? [[SIN_PLAN, "Sin asignar", GRIS_SIN_PLAN]] : [])], [cultivosPlan, haySinPlan, colorDe]);
+  const hayPlan = cultivosPlan.length > 0 || haySinPlan;
 
   // ---------- Filtrado fila a fila ----------
   const buscarQ = buscar.trim().toLowerCase();
@@ -1279,7 +1300,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
   const modoMovil = useModoMovil();
   const pdfMovil = usePdfMovil(exportarPDF);
   const [filtrosMovil, setFiltrosMovil] = useState(false);
-  const nFiltrosMovil = [admin, campo, variedad, estado, cultivoPlan].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0);
+  const nFiltrosMovil = [admin, campo, variedad, estado].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0);
   const txtRinde = (v) => (v === null ? "—" : `${fmtNum(v)} kg/ha`);
 
   const movilSiembra = (
@@ -1387,7 +1408,7 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
       <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF)} onPdf={pdfMovil.pedir}
         filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
       <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
-        onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); setCultivoPlan("Todos"); }}>
+        onLimpiar={() => { setBuscar(""); setAdmin("Todos"); setCampo("Todos"); setVariedad("Todos"); setEstado("Todos"); }}>
         <MCampoFiltro label="Campo">
           <select className="agri-select" value={campo} onChange={(e) => setCampo(e.target.value)}>
             <option value="Todos">Todos los campos</option>
@@ -1416,22 +1437,13 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
             </select>
           </MCampoFiltro>
         )}
-        {(cultivosPlan.length > 0 || haySinPlan) && (
-          <MCampoFiltro label="Cultivo plan">
-            <select className="agri-select" value={cultivoPlan} onChange={(e) => setCultivoPlan(e.target.value)}>
-              <option value="Todos">Todos los planes</option>
-              {cultivosPlan.map((v) => <option key={v} value={v}>{v}</option>)}
-              {haySinPlan && <option value={SIN_PLAN}>Sin plan</option>}
-            </select>
-          </MCampoFiltro>
-        )}
         <MCampoFiltro label="Buscar" ancho>
           <input className="agri-input" placeholder="Campo, lote, variedad…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
         </MCampoFiltro>
       </MPanelFiltros>
       <MSegmento opciones={[["siembra", "Siembra"], ["cosecha", "Cosecha"]]} valor={vista} onChange={setVista} />
-      <MChips valor={cultivo} onChange={setCultivo}
-        opciones={[["Todos", "Todos"], ...cultivos.map((c) => [c, c]), ...(haySinCultivo ? [[SIN_CULTIVO, "Sin cultivo"]] : [])]} />
+      <MChips titulo={hayPlan ? "Cultivo sembrado" : undefined} valor={cultivo} onChange={setCultivo} opciones={opcionesCultivo} />
+      {hayPlan && <MChips titulo="Cultivo planificado" valor={cultivoPlan} onChange={setCultivoPlan} opciones={opcionesPlan} />}
       {filtered.length === 0
         ? <div className="agri-card mv-vacio">Ningún registro coincide con los filtros.</div>
         : vista === "siembra" ? movilSiembra : movilCosecha}
@@ -1476,10 +1488,9 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
           {/* Filtros y vista */}
           <div className="agri-card" style={{ padding: 14, marginBottom: 18 }}>
             <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                <button className="agri-chip" data-active={cultivo === "Todos"} onClick={() => setCultivo("Todos")}>Todos los cultivos</button>
-                {cultivos.map((c) => <button key={c} className="agri-chip" data-active={cultivo === c} onClick={() => setCultivo(c)}>{c}</button>)}
-                {haySinCultivo && <button className="agri-chip" data-active={cultivo === SIN_CULTIVO} onClick={() => setCultivo(SIN_CULTIVO)}>Sin cultivo</button>}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 28px" }}>
+                <ChipsCultivo titulo="Cultivo sembrado" opciones={opcionesCultivo} valor={cultivo} onChange={setCultivo} />
+                {hayPlan && <ChipsCultivo titulo="Cultivo planificado" opciones={opcionesPlan} valor={cultivoPlan} onChange={setCultivoPlan} />}
               </div>
               <div style={{ display: "inline-flex", border: "1px solid var(--ink)", borderRadius: 6, overflow: "hidden" }}>
                 {[["siembra", "Siembra"], ["cosecha", "Cosecha"]].map(([k, l]) => (
@@ -1511,13 +1522,6 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
                 <select className="agri-select" value={estado} onChange={(e) => setEstado(e.target.value)}>
                   <option value="Todos">Todos los estados</option>
                   {estados.map((v) => <option key={v} value={v}>{v}</option>)}
-                </select>
-              )}
-              {(cultivosPlan.length > 0 || haySinPlan) && (
-                <select className="agri-select" value={cultivoPlan} onChange={(e) => setCultivoPlan(e.target.value)}>
-                  <option value="Todos">Todos los planes</option>
-                  {cultivosPlan.map((v) => <option key={v} value={v}>Plan: {v}</option>)}
-                  {haySinPlan && <option value={SIN_PLAN}>Sin plan</option>}
                 </select>
               )}
               {hayFiltros && <button className="agri-btn agri-btn-outline" onClick={resetFiltros}><X size={13} /> Limpiar</button>}

@@ -116,6 +116,10 @@ const AGRI_STYLES = `
     background: var(--paper-raised); cursor: pointer; color: var(--ink-soft);
   }
   .agri-chip[data-active="true"] { background: var(--green); border-color: var(--green); color: #fff; }
+  /* Chip con cuadrito de color (filtros por cultivo): activo = borde marcado, sin relleno */
+  .agri-chip-color { display: inline-flex; align-items: center; gap: 7px; color: var(--ink); font-weight: 500; }
+  .agri-chip-color[data-active="true"] { background: var(--paper-raised); border-color: var(--ink); color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); font-weight: 700; }
+  .agri-chip-cuadro { width: 10px; height: 10px; border-radius: 3px; flex: 0 0 auto; display: inline-block; }
   .agri-kpi-label { font-size: 12px; color: var(--ink-soft); font-weight: 500; }
   .agri-kpi-value { font-family: 'Inter', system-ui, sans-serif; font-size: 20px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
   .agri-th {
