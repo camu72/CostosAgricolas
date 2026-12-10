@@ -22,7 +22,9 @@ import { leerFilasArchivo, leerEncabezado, leerCultivos, mapaColoresCultivos, co
 //   - "Actualizar datos" con el JSON que genera Gorrión,
 //   - "Actualizar datos" con el Excel que exporta Gorrión.
 // Reglas de cálculo acordadas con el usuario (17/11/2026):
-//   - Sup Lote y Sup Plan se repiten en cada fila del lote: se cuentan UNA vez por Campo + Lote.
+//   - Sup Lote se repite en cada fila del lote: se cuenta UNA vez por Campo + Lote.
+//   - Sup Plan se repite en las filas de un mismo Estado; el plan del lote es la suma entre estados
+//     (10/12/2026: lote con 55 ha "Cultivado" + 27,1 ha "Planificado" = 82,1 ha planificadas).
 //   - Fila sin Cultivo = habilitación del lote: Siembra y Sup Semb. son fecha y superficie habilitadas.
 //   - 0 y vacío significan lo mismo.
 //   - Rinde = Neto (O) / Sup Trilla., sólo con superficie trillada; si no hay, el rinde queda vacío.
@@ -483,16 +485,20 @@ export default function DashboardCultivos({ slug, isAdmin, cloudDb, onLogout, cl
     const m = new Map();
     filtered.forEach((r) => {
       const key = `${r["Campo"]}||${r["Lote"]}`;
-      if (!m.has(key)) m.set(key, { key, campo: r["Campo"], lote: r["Lote"], admins: new Set(), estados: new Set(), supLote: 0, supPlan: 0, cultivoPlan: "", variedadPlan: "", filas: [] });
+      if (!m.has(key)) m.set(key, { key, campo: r["Campo"], lote: r["Lote"], admins: new Set(), estados: new Set(), planPorEstado: new Map(), supLote: 0, supPlan: 0, cultivoPlan: "", variedadPlan: "", filas: [] });
       const l = m.get(key);
       l.filas.push(r);
       if (r["Admin"]) l.admins.add(r["Admin"]);
       if (r["Estado"]) l.estados.add(r["Estado"]);
       if (!l.supLote && r["Sup Lote"]) l.supLote = r["Sup Lote"];
-      if (!l.supPlan && r["Sup Plan"]) l.supPlan = r["Sup Plan"];
+      // Gorrión parte el plan del lote por estado (p. ej. "Cultivado" 55 ha y "Planificado" 27,1 ha
+      // pendientes): Sup Plan se repite en las filas de un mismo estado y se suma entre estados.
+      const est = r["Estado"] || "";
+      if (r["Sup Plan"] && !l.planPorEstado.get(est)) l.planPorEstado.set(est, r["Sup Plan"]);
       if (!l.cultivoPlan && r["Cultivo Plan"]) { l.cultivoPlan = r["Cultivo Plan"]; l.variedadPlan = r["Variedad Plan"]; }
     });
-    return Array.from(m.values()).map((l) => {
+    return Array.from(m.values()).map(({ planPorEstado, ...l }) => {
+      l.supPlan = Array.from(planPorEstado.values()).reduce((s, v) => s + v, 0);
       const sembrada = l.filas.filter((r) => r["Cultivo"]);
       const habil = l.filas.filter((r) => !r["Cultivo"]);
       const activa = sembrada.reduce((s, r) => s + r["Sup Activa"], 0);
