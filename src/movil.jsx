@@ -119,14 +119,19 @@ export function MSegmento({ opciones, valor, onChange, chico = false }) {
 }
 
 // Chips de cultivo con desplazamiento lateral
-export function MChips({ opciones, valor, onChange }) {
-  return (
+// opciones: [clave, etiqueta, color?]. Si alguna trae color, los chips llevan el cuadrito de color.
+export function MChips({ opciones, valor, onChange, titulo }) {
+  const conColor = opciones.some((o) => o[2]);
+  const chips = (
     <div className="mv-chips">
-      {opciones.map(([k, l]) => (
-        <button key={k} className="agri-chip" data-active={valor === k} onClick={() => onChange(k)}>{l}</button>
+      {opciones.map(([k, l, color]) => (
+        <button key={k} className={conColor ? "agri-chip agri-chip-color" : "agri-chip"} data-active={valor === k} onClick={() => onChange(k)}>
+          {color && <span className="agri-chip-cuadro" style={{ background: color }} />}{l}
+        </button>
       ))}
     </div>
   );
+  return titulo ? <div><div className="mv-chips-titulo">{titulo}</div>{chips}</div> : chips;
 }
 
 export const MKpis = ({ children }) => <div className="mv-kpis">{children}</div>;
@@ -363,6 +368,7 @@ export const ESTILOS_MOVIL = `
   .mv-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; margin: 0 -10px; padding-left: 10px; padding-right: 10px; scrollbar-width: none; }
   .mv-chips::-webkit-scrollbar { display: none; }
   .mv-chips .agri-chip { white-space: nowrap; flex: 0 0 auto; }
+  .mv-chips-titulo { font-size: 11px; color: var(--ink-soft); font-weight: 600; margin: 0 0 4px; }
   .mv-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .mv-kpi { padding: 11px 12px; min-width: 0; }
   .mv-kpi[data-ancho="true"] { grid-column: 1 / -1; }
