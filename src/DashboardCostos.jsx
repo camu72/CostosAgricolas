@@ -152,6 +152,16 @@ const HorizontalBarLabel = (props) => {
   );
 };
 
+// Etiqueta a la derecha de la barra (afuera), siempre legible aunque la barra sea corta
+const OutsideBarLabel = ({ x, y, width, height, value }) => {
+  if (!value) return null;
+  return (
+    <text x={x + width + 5} y={y + height / 2} textAnchor="start" dominantBaseline="middle" fill="#2B2118" fontSize={10} fontWeight={600}>
+      {fmtUSD2(value)}
+    </text>
+  );
+};
+
 const LoteCostoHaTooltip = ({ active, payload }) => {
   if (!active || !payload || !payload.length) return null;
   const d = payload[0].payload;
@@ -1021,28 +1031,27 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
   const cultivosConHa = useMemo(() => costoHaPorCultivo.map((e) => e.name), [costoHaPorCultivo]);
   const haPorCultivoMap = useMemo(() => new Map(porCultivo.map((e) => [e.name, e.ha])), [porCultivo]);
 
-  // Principales rubros de gasto por hectárea, agrupados por cultivo
-  const rubrosPorCultivo = useMemo(() => {
-    const m = new Map(); // tipoItem -> { cultivo: gasto }
+  // Principales rubros de gasto por hectárea, de a un cultivo por vez (se elige con
+  // los chips de la tarjeta). Así escala aunque haya muchos cultivos: siempre son
+  // barras de un solo color, con la etiqueta afuera de la barra.
+  const [rubroCultivoSel, setRubroCultivoSel] = useState(null);
+  const rubroCultivo = cultivosConHa.includes(rubroCultivoSel) ? rubroCultivoSel : (cultivosConHa[0] || null);
+  const rubrosDelCultivo = useMemo(() => {
+    if (!rubroCultivo) return { rows: [], resto: 0, totalHa: 0 };
+    const ha = haPorCultivoMap.get(rubroCultivo) || 0;
+    const m = new Map(); // tipoItem -> gasto
     filtered.forEach((r) => {
-      if (!r["Tipo item"] || !r["Cultivo"]) return;
-      if (!m.has(r["Tipo item"])) m.set(r["Tipo item"], {});
-      const bucket = m.get(r["Tipo item"]);
-      bucket[r["Cultivo"]] = (bucket[r["Cultivo"]] || 0) + (r["Total"] || 0);
+      if (!r["Tipo item"] || r["Cultivo"] !== rubroCultivo) return;
+      m.set(r["Tipo item"], (m.get(r["Tipo item"]) || 0) + (r["Total"] || 0));
     });
-    const rows = Array.from(m.entries()).map(([name, bucket]) => {
-      const row = { name };
-      let rank = 0;
-      cultivosConHa.forEach((c) => {
-        const ha = haPorCultivoMap.get(c) || 0;
-        row[c] = ha > 0 ? (bucket[c] || 0) / ha : 0;
-        rank += row[c];
-      });
-      row._rank = rank;
-      return row;
-    }).sort((a, b) => b._rank - a._rank);
-    return rows.slice(0, 8);
-  }, [filtered, cultivosConHa, haPorCultivoMap]);
+    const todos = Array.from(m.entries())
+      .map(([name, gasto]) => ({ name, value: ha > 0 ? gasto / ha : 0 }))
+      .filter((e) => e.value > 0)
+      .sort((a, b) => b.value - a.value);
+    const totalHa = todos.reduce((s, e) => s + e.value, 0);
+    const rows = todos.slice(0, 8).map((e) => ({ ...e, pct: totalHa > 0 ? e.value / totalHa : 0 }));
+    return { rows, resto: todos.length - rows.length, totalHa };
+  }, [filtered, rubroCultivo, haPorCultivoMap]);
 
   // Control de datos: detecta filas con problemas que podrían ensuciar el dashboard
   // (se calcula sobre TODO el dataset, no solo lo filtrado, para dar una foto completa
@@ -1806,21 +1815,38 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
               </div>
 
               <div className="agri-card" style={{ padding: 16 }}>
-                <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600, marginBottom: 10 }}>Principales rubros por hectárea · por cultivo</div>
-                <ResponsiveContainer width="100%" height={Math.max(220, rubrosPorCultivo.length * 30)}>
-                  <BarChart data={rubrosPorCultivo} layout="vertical" margin={{ left: 10 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#DCD2B8" horizontal={false} />
-                    <XAxis type="number" tick={{ fontSize: 11, fill: "#6B5E4F" }} tickFormatter={(v) => fmtNum(v)} axisLine={false} tickLine={false} />
-                    <YAxis type="category" dataKey="name" width={130} tick={{ fontSize: 10, fill: "#2B2118" }} axisLine={false} tickLine={false} />
-                    <Tooltip formatter={(v) => fmtUSD2(v) + "/ha"} contentStyle={{ fontSize: 12, borderRadius: 6, border: "1px solid #DCD2B8" }} />
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>Principales rubros por hectárea · por cultivo</div>
+                {cultivosConHa.length > 1 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
                     {cultivosConHa.map((c, i) => (
-                      <Bar key={c} dataKey={c} name={c} fill={cultivoColor(c, i)} radius={[0, 3, 3, 0]}>
-                        <LabelList dataKey={c} content={<HorizontalBarLabel />} />
-                      </Bar>
+                      <button key={c} className="agri-chip agri-chip-color" data-active={rubroCultivo === c} onClick={() => setRubroCultivoSel(c)} style={{ fontSize: 12, padding: "4px 10px" }}>
+                        <span className="agri-chip-cuadro" style={{ background: cultivoColor(c, i) }} />{c}
+                      </button>
                     ))}
-                  </BarChart>
-                </ResponsiveContainer>
+                  </div>
+                )}
+                {rubroCultivo && (
+                  <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 6 }}>
+                    {cultivosConHa.length === 1 && <strong style={{ color: "var(--ink)" }}>{rubroCultivo} · </strong>}
+                    Total {fmtUSD2(rubrosDelCultivo.totalHa)}/ha
+                    {rubrosDelCultivo.resto > 0 && ` · ${rubrosDelCultivo.resto} ${rubrosDelCultivo.resto === 1 ? "rubro menor no se muestra" : "rubros menores no se muestran"}`}
+                  </div>
+                )}
+                {rubrosDelCultivo.rows.length === 0 ? (
+                  <div style={{ fontSize: 13, color: "var(--ink-soft)", padding: "30px 0", textAlign: "center" }}>Sin gastos con precio para este cultivo</div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={Math.max(160, rubrosDelCultivo.rows.length * 30 + 20)}>
+                    <BarChart data={rubrosDelCultivo.rows} layout="vertical" margin={{ left: 0, right: 64, top: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#DCD2B8" horizontal={false} />
+                      <XAxis type="number" hide domain={[0, "dataMax"]} />
+                      <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 10, fill: "#2B2118" }} axisLine={false} tickLine={false} interval={0} />
+                      <Tooltip cursor={{ fill: "rgba(107,94,79,0.08)" }} formatter={(v, _n, p) => [`${fmtUSD2(v)}/ha · ${Math.round((p?.payload?.pct || 0) * 100)}% del total`, rubroCultivo]} contentStyle={{ fontSize: 12, borderRadius: 6, border: "1px solid #DCD2B8" }} />
+                      <Bar dataKey="value" fill={cultivoColor(rubroCultivo, Math.max(0, cultivosConHa.indexOf(rubroCultivo)))} radius={[0, 3, 3, 0]} barSize={16}>
+                        <LabelList dataKey="value" content={<OutsideBarLabel />} />
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
               </div>
             </div>
 
@@ -1875,7 +1901,7 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
                       <tr key={i} className="agri-tr" onClick={() => selectLote(key)} style={{ cursor: "pointer", background: isSelected ? "rgba(184,132,46,0.14)" : undefined }}>
                         <td className="agri-td">{e.campo}</td>
                         <td className="agri-td">{e.lote}</td>
-                        <td className="agri-td">{e.cultivo}</td>
+                        <td className="agri-td"><span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span className="agri-chip-cuadro" style={{ width: 9, height: 9, borderRadius: 2, background: colorCultivoLote(e.cultivo) }} />{e.cultivo}</span></td>
                         <td className="agri-td" style={{ color: "var(--ink-soft)" }}>{e.variedad}</td>
                         <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(e.ha, 1)}</td>
                         {L ? (<>
