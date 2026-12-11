@@ -1901,7 +1901,7 @@ export default function DashboardCostos({ slug, isAdmin, cloudDb, onLogout, clie
                       <tr key={i} className="agri-tr" onClick={() => selectLote(key)} style={{ cursor: "pointer", background: isSelected ? "rgba(184,132,46,0.14)" : undefined }}>
                         <td className="agri-td">{e.campo}</td>
                         <td className="agri-td">{e.lote}</td>
-                        <td className="agri-td">{e.cultivo}</td>
+                        <td className="agri-td"><span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span className="agri-chip-cuadro" style={{ width: 9, height: 9, borderRadius: 2, background: colorCultivoLote(e.cultivo) }} />{e.cultivo}</span></td>
                         <td className="agri-td" style={{ color: "var(--ink-soft)" }}>{e.variedad}</td>
                         <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(e.ha, 1)}</td>
                         {L ? (<>
