@@ -7,6 +7,7 @@ import { firebaseConfig, CLOUD_SYNC_ENABLED, CLOUD_CLIENTS_BASE } from "./fireba
 import DashboardProduccion from "./DashboardProduccion.jsx";
 import DashboardCultivos from "./DashboardCultivos.jsx";
 import DashboardCostos from "./DashboardCostos.jsx";
+import DashboardStock from "./DashboardStock.jsx";
 import { NOMBRE_APP, SUBTITULO_APP, TITULO_APP, LOGO_DATA_URL } from "./marca.js";
 import { PdfMenu, generarPDF, filaGrupo, filaTotal, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
@@ -173,6 +174,7 @@ function ClienteDashboard({ slug, user, rol }) {
     { key: "cultivos",   label: "Cultivos" },
     { key: "costos",     label: "Labores y Costos" },
     { key: "produccion", label: "Producción" },
+    { key: "stock",      label: "Stock de Insumos" },
   ];
 
   const [dashKey, setDashKey] = useState(() => {
@@ -198,7 +200,7 @@ function ClienteDashboard({ slug, user, rol }) {
 
   // Encabezado opcional que manda Gorrión con cada dashboard (p.ej. la campaña): se lee sólo
   // clientes/<slug>/<nodo>/encabezado del dashboard activo, sin bajar los datos.
-  const NODO_DASH = { costos: "costos", produccion: "produccion", cultivos: "cultivos" };
+  const NODO_DASH = { costos: "costos", produccion: "produccion", cultivos: "cultivos", stock: "stock" };
   const [encabezado, setEncabezado] = useState(null);
   useEffect(() => {
     setEncabezado(null);
@@ -235,7 +237,7 @@ function ClienteDashboard({ slug, user, rol }) {
           )}
         </div>
         <div className="agri-title agri-serif">{clienteNombre || slug}</div>
-        <div className="agri-tabs" style={{ display: "flex", gap: 6, marginTop: 8 }}>
+        <div className="agri-tabs" style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
           {DASHBOARDS.map((d) => (
             <button key={d.key} className="agri-chip" data-active={dashKey === d.key} onClick={() => navTo(d.key)}>
               {d.label}
@@ -259,6 +261,8 @@ function ClienteDashboard({ slug, user, rol }) {
       <MAvisoCompleto />
       {dashKey === "produccion"
         ? <DashboardProduccion slug={slug} isAdmin={isAdmin} cloudDb={cloudDb} clienteNombre={clienteNombre} onLogout={cloudAuth ? () => signOut(cloudAuth) : null} />
+        : dashKey === "stock"
+        ? <DashboardStock slug={slug} isAdmin={isAdmin} cloudDb={cloudDb} clienteNombre={clienteNombre} onLogout={cloudAuth ? () => signOut(cloudAuth) : null} />
         : dashKey === "cultivos"
         ? <DashboardCultivos slug={slug} isAdmin={isAdmin} cloudDb={cloudDb} clienteNombre={clienteNombre} onLogout={cloudAuth ? () => signOut(cloudAuth) : null} />
         : <DashboardCostos slug={slug} isAdmin={isAdmin} cloudDb={cloudDb} clienteNombre={clienteNombre} onLogout={cloudAuth ? () => signOut(cloudAuth) : null} />
@@ -322,6 +326,7 @@ const DASH_PORTAL = [
   { key: "cultivos",   label: "Cultivos",   nodo: "cultivos" },
   { key: "costos",     label: "Labores y Costos", nodo: "costos" },
   { key: "produccion", label: "Producción", nodo: "produccion" },
+  { key: "stock",      label: "Stock de Insumos", nodo: "stock" },
 ];
 const NODOS_DATOS = DASH_PORTAL.map((d) => d.nodo);
 
@@ -472,7 +477,7 @@ function TarjetaPerfil({ perfil, appUrl, esAdmin, publicadores, adminUid, onErro
         <div className="agri-serif" style={{ fontWeight: 700, fontSize: 18, lineHeight: 1.2, marginBottom: 2 }}>{perfil.nombre}</div>
         <div style={{ fontSize: 12, color: "var(--ink-soft)", wordBreak: "break-all" }}>{link}</div>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
         {DASH_PORTAL.map((d) => {
           const f = perfil.actualizado[d.nodo];
           return (
