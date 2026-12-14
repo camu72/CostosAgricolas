@@ -7,21 +7,19 @@ import {
 import { ref as dbRef, onValue, set as dbSet } from "firebase/database";
 import { PdfMenu, generarPDF, filaGrupo, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
-import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MSegmento, MChips, MKpis, MKpi, MTarjeta, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
+import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MChips, MKpis, MKpi, MTarjeta, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
 import {
   NODO_STOCK, COLS_STOCK, REQUERIDAS_STOCK, alinearColumnas, prepararFilas, calcularExistencias, existenciasPorArticulo,
-  resumenMovimientos, kardex, controlDatos, sumarPorUnidad, CLASES, CLASES_SALDO, etiquetaClase,
-  fmtNum, fmtQ, fmtCant, fmtFecha, fmtUnidades,
+  kardex, controlDatos, CLASES, CLASES_SALDO, etiquetaClase,
+  fmtNum, fmtQ, fmtCant, fmtFecha,
 } from "./stockCalculos.js";
 
 // ---------------------------------------------------------------------------
-// Stock de Insumos. Dos modos, con el mismo selector que Cultivos y Labores y Costos:
-//   - Existencias: artículos por depósito a una fecha; cada artículo se despliega y muestra la
-//     composición de su saldo en cada depósito (apertura, ingresos, traslados, consumos, gastos,
-//     ajustes), sus movimientos y a dónde fueron sus consumos.
-//   - Movimientos: qué entró, qué se consumió, gastos internos, ajustes y traslados en un período.
-// Pedido del usuario (14/12/2026): sin indicadores de Lts/Kgs, sin gráficos y sin comparativo por
-// depósito. El detalle de movimientos sigue. Los cálculos están en stockCalculos.js.
+// Stock de Insumos: existencias de cada artículo por depósito a una fecha. Cada artículo se
+// despliega y muestra, por depósito, la composición de su saldo (apertura, ingresos, traslados,
+// consumos, gastos, ajustes) y los movimientos que la forman.
+// Pedidos del usuario (14/12/2026): sin indicadores de Lts/Kgs, sin gráficos, sin comparativo por
+// depósito y sin modo Movimientos. El detalle de movimientos sigue. Cálculos en stockCalculos.js.
 // ---------------------------------------------------------------------------
 const STORAGE_KEY = "stock-gorrion-v2";
 const MAX_COLS_DEPOSITO = 6;   // con más depósitos, la tabla no lleva una columna por depósito: el reparto va en el desplegable
@@ -29,8 +27,8 @@ const PAGE_SIZE = 30;
 
 const MODOS_PDF_STOCK = [
   ...MODOS_PDF.filter((m) => m.key !== "completo").map((m) => (m.key === "resumen" ? { ...m, desc: "Filtros e indicadores" } : m)),
-  { key: "completo", label: "Completo", desc: "Resumen + existencias de cada artículo y movimientos por artículo",
-    opcion: { key: "depositos", label: "Incluir la composición de cada artículo por depósito" } },
+  { key: "completo", label: "Completo", desc: "Resumen + existencias de cada artículo con su composición por depósito",
+    opcion: { key: "movimientos", label: "Incluir los movimientos de cada depósito" } },
 ];
 
 const rowsFromPayload = (payload) => prepararFilas(payload.rows.map((arr) => {
@@ -59,138 +57,101 @@ const tdR = { textAlign: "right", whiteSpace: "nowrap" };
 const tdSm = { padding: "4px 7px", fontSize: 11 };
 
 // ---------------------------------------------------------------------------
-// Desplegable de un artículo: composición del saldo por depósito, movimientos y destinos
+// Desplegable de un artículo: cada depósito con su composición y, debajo, los movimientos que
+// la forman (desplegados de entrada; cada depósito se puede replegar).
 // ---------------------------------------------------------------------------
+const compTxt = (r) => [r["Comp."], [r["Suc"], r["Numero"]].filter(Boolean).join("-")].filter(Boolean).join(" ");
+const COLS_DET = 7;
+
 function DetalleArticulo({ art, filas, colSpan }) {
-  const [tab, setTab] = useState("composicion");
-  const [dep, setDep] = useState("Todos");
-  const movs = useMemo(() => (tab === "movimientos" ? kardex(filas).reverse() : []), [filas, tab]);
-  const destinos = useMemo(() => {
-    if (tab !== "destinos") return [];
+  const [cerrados, setCerrados] = useState({});
+  // Kardex por depósito, en orden de fecha, con el saldo acumulado (el cierre se muestra pero no suma)
+  const porDep = useMemo(() => {
     const m = new Map();
-    filas.filter((r) => r.clase === "consumo" || r.clase === "gasto").forEach((r) => {
-      const k = r["Concepto"] || "(sin concepto)";
-      if (!m.has(k)) m.set(k, { concepto: k, clase: r.clase, ota: r["Descrip. OTA"], cant: 0, movs: 0, ultima: "", deps: new Set() });
-      const g = m.get(k);
-      g.cant += -r.cant; g.movs += 1; g.deps.add(r["Deposito"]);
-      if (r["Fecha"] > g.ultima) g.ultima = r["Fecha"];
-    });
-    return Array.from(m.values()).sort((a, b) => b.cant - a.cant);
-  }, [filas, tab]);
-  const depsMov = useMemo(() => Array.from(new Set(movs.map((r) => r["Deposito"]))).sort(), [movs]);
-  const clases = CLASES_SALDO.filter((c) => art.deps.some((e) => Math.abs(e.comp[c] || 0) > 0.005));
+    kardex(filas).forEach((r) => { if (!m.has(r["Deposito"])) m.set(r["Deposito"], []); m.get(r["Deposito"]).push(r); });
+    return m;
+  }, [filas]);
+  const toggle = (d) => setCerrados((p) => ({ ...p, [d]: !p[d] }));
+  const todosCerrados = art.deps.every((e) => cerrados[e.dep]);
+  const composicion = (comp) => CLASES_SALDO.filter((c) => Math.abs(comp[c] || 0) > 0.005).map((c) => (
+    <span key={c} style={{ whiteSpace: "nowrap", marginRight: 10 }}>{CLASES[c].label} <strong style={{ color: comp[c] < 0 ? "var(--rust)" : "var(--green)", fontWeight: 600 }}>{fmtSigno(comp[c])}</strong></span>
+  ));
   return (
     <tr>
       <td colSpan={colSpan} style={{ padding: 0, background: "var(--paper)" }}>
         <div style={{ margin: "0 0 4px 24px", padding: 12, background: "var(--paper-raised)", borderLeft: "3px solid var(--gold)", borderRadius: "0 0 8px 8px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
-            {[["composicion", "Composición por depósito"], ["movimientos", "Movimientos"], ["destinos", "Consumos y gastos por concepto"]].map(([k, l]) => (
-              <button key={k} className="agri-chip" data-active={tab === k} style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => setTab(k)}>{l}</button>
-            ))}
-            {tab === "movimientos" && depsMov.length > 1 && (
-              <select className="agri-select" style={{ marginLeft: "auto", fontSize: 12, padding: "3px 8px" }} value={dep} onChange={(e) => setDep(e.target.value)}>
-                <option value="Todos">Todos los depósitos</option>
-                {depsMov.map((d) => <option key={d} value={d}>{d}</option>)}
-              </select>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>Composición por depósito</span>
+            {art.deps.length > 1 && (
+              <button className="agri-chip" style={{ padding: "3px 10px", fontSize: 12 }}
+                onClick={() => setCerrados(todosCerrados ? {} : Object.fromEntries(art.deps.map((e) => [e.dep, true])))}>
+                {todosCerrados ? "Desplegar todos" : "Replegar todos"}
+              </button>
             )}
           </div>
-          {tab === "composicion" && (
-            <div style={{ overflowX: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 560 }}>
-                <thead>
-                  <tr>
-                    {["Depósito", ...clases.map((c) => CLASES[c].label), "Saldo", "Últ. ingreso", "Últ. egreso", "Cobertura"].map((h, i) => (
-                      <th key={h} className="agri-th" style={{ fontSize: 9, padding: "5px 7px", textAlign: i === 0 ? "left" : "right" }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {art.deps.map((e) => (
-                    <tr key={e.dep} className="agri-tr">
-                      <td className="agri-td" style={{ ...tdSm, fontWeight: 600 }}>{e.dep}</td>
-                      {clases.map((c) => <td key={c} className="agri-td" style={{ ...tdSm, ...tdR, color: Math.abs(e.comp[c] || 0) < 0.005 ? "var(--ink-soft)" : undefined }}>{fmtSigno(e.comp[c])}</td>)}
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700, color: colorCant(e.saldo) }}>{fmtCant(e.saldo, art.un)}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 10, color: "var(--ink-soft)" }}>{e.ultIngreso ? fmtFecha(e.ultIngreso) : "—"}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 10, color: "var(--ink-soft)" }}>{e.ultEgreso ? fmtFecha(e.ultEgreso) : "—"}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 10, color: e.cobertura !== null && e.cobertura < 15 ? "var(--rust)" : "var(--ink-soft)" }}>{e.cobertura !== null ? `${fmtNum(e.cobertura)} días` : "—"}</td>
-                    </tr>
+          <div style={{ overflowX: "auto", maxHeight: 560, overflowY: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 780 }}>
+              <thead>
+                <tr>
+                  {["Fecha", "Tipo / Comprobante", "Concepto / OTA", "Persona", "Ingreso", "Egreso", "Saldo"].map((h, i) => (
+                    <th key={h} className="agri-th" style={{ ...thS, zIndex: 1, fontSize: 9, padding: "5px 7px", textAlign: i >= 4 ? "right" : "left" }}>{h}</th>
                   ))}
-                  {art.deps.length > 1 && (
-                    <tr style={{ background: "rgba(75,107,58,0.07)" }}>
-                      <td className="agri-td" style={{ ...tdSm, fontWeight: 700 }}>Total</td>
-                      {clases.map((c) => <td key={c} className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtSigno(art.comp[c])}</td>)}
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700, color: colorCant(art.total) }}>{fmtCant(art.total, art.un)}</td>
-                      <td className="agri-td" style={tdSm} /><td className="agri-td" style={tdSm} />
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 10 }}>{art.cobertura !== null ? `${fmtNum(art.cobertura)} días` : "—"}</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {tab === "movimientos" && (
-            <div style={{ overflowX: "auto", maxHeight: 340, overflowY: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
-                <thead>
-                  <tr>
-                    {["Fecha / Tipo", "Comprobante", "Depósito", "Concepto / OTA", "Persona", "Ingreso", "Egreso", "Saldo dep."].map((h, i) => (
-                      <th key={h} className="agri-th" style={{ ...thS, fontSize: 9, padding: "5px 7px", textAlign: i >= 5 ? "right" : "left" }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {movs.filter((r) => dep === "Todos" || r["Deposito"] === dep).map((r) => (
-                    <tr key={r._i} className="agri-tr" style={{ opacity: r.clase === "cierre" ? 0.6 : 1 }}>
-                      <td className="agri-td" style={{ ...tdSm, whiteSpace: "nowrap" }}>
-                        <div>{r["Fecha"] ? fmtFecha(r["Fecha"]) : "—"}</div>
-                        <div style={{ fontSize: 9, color: r.clase === "traslado" || r.clase === "ajuste" ? "var(--gold)" : "var(--ink-soft)" }}>{etiquetaClase(r)}{r.clase === "cierre" ? " (no suma)" : ""}</div>
-                      </td>
-                      <td className="agri-td" style={{ ...tdSm, fontSize: 10, color: "var(--ink-soft)", whiteSpace: "nowrap" }}>{[r["Comp."], r["Numero"]].filter(Boolean).join(" ")}</td>
-                      <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
-                        {r["Deposito"]}
-                        {r["Dep.Contra"] && <div style={{ fontSize: 9, color: "var(--ink-soft)" }}>{r.cant > 0 ? "desde" : "hacia"} {r["Dep.Contra"]}</div>}
-                      </td>
-                      <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
-                        {r["Concepto"]}
-                        {r["Descrip. OTA"] && <div style={{ fontSize: 9, color: "var(--gold)" }}>{r["Descrip. OTA"]}</div>}
-                      </td>
-                      <td className="agri-td" style={{ ...tdSm, fontSize: 10, color: "var(--ink-soft)" }}>{r["Persona"]}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--green)", fontWeight: 600 }}>{r.cant > 0 ? fmtQ(r.cant) : ""}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--rust)", fontWeight: 600 }}>{r.cant < 0 ? fmtQ(-r.cant) : ""}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, color: colorCant(r.saldoArt) }}>{fmtQ(r.saldoArt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {tab === "destinos" && (
-            destinos.length === 0 ? <div style={{ fontSize: 12, color: "var(--ink-soft)", padding: 8 }}>Sin consumos ni gastos internos.</div> : (
-              <div style={{ overflowX: "auto", maxHeight: 340, overflowY: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
-                  <thead>
-                    <tr>
-                      {["Concepto", "Tipo", "Depósitos", "Movs.", "Cantidad", "Última"].map((h, i) => (
-                        <th key={h} className="agri-th" style={{ ...thS, fontSize: 9, padding: "5px 7px", textAlign: i === 3 || i === 4 ? "right" : "left" }}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {destinos.map((g) => (
-                      <tr key={g.concepto} className="agri-tr">
-                        <td className="agri-td" style={tdSm}>{g.concepto}{g.ota && <div style={{ fontSize: 9, color: "var(--gold)" }}>{g.ota}</div>}</td>
-                        <td className="agri-td" style={{ ...tdSm, fontSize: 10, color: "var(--ink-soft)" }}>{g.clase === "gasto" ? "Gasto interno" : "Consumo en campo"}</td>
-                        <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>{Array.from(g.deps).join(", ")}</td>
-                        <td className="agri-td" style={{ ...tdSm, ...tdR }}>{fmtNum(g.movs)}</td>
-                        <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 600 }}>{fmtCant(g.cant, art.un)}</td>
-                        <td className="agri-td" style={{ ...tdSm, whiteSpace: "nowrap" }}>{fmtFecha(g.ultima)}</td>
+                </tr>
+              </thead>
+              <tbody>
+                {art.deps.map((e) => {
+                  const ab = !cerrados[e.dep];
+                  const movs = porDep.get(e.dep) || [];
+                  return (
+                    <React.Fragment key={e.dep}>
+                      <tr onClick={() => toggle(e.dep)} style={{ cursor: "pointer", background: "rgba(75,107,58,0.08)" }}>
+                        <td className="agri-td" colSpan={COLS_DET - 1} style={{ ...tdSm, fontSize: 12 }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 700, marginRight: 12 }}>
+                            {ab ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{e.dep}
+                          </span>
+                          <span style={{ fontSize: 11, color: "var(--ink-soft)" }}>{composicion(e.comp)}</span>
+                          <span style={{ fontSize: 10, color: "var(--ink-soft)" }}>
+                            {fmtNum(movs.length)} {movs.length === 1 ? "movimiento" : "movimientos"}
+                            {e.cobertura !== null ? ` · cobertura ${fmtNum(e.cobertura)} días` : ""}
+                          </span>
+                        </td>
+                        <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 12, fontWeight: 700, color: colorCant(e.saldo) }}>{fmtCant(e.saldo, art.un)}</td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )
-          )}
+                      {ab && movs.map((r) => (
+                        <tr key={r._i} className="agri-tr" style={{ opacity: r.clase === "cierre" ? 0.6 : 1 }}>
+                          <td className="agri-td" style={{ ...tdSm, paddingLeft: 26, whiteSpace: "nowrap" }}>{r["Fecha"] ? fmtFecha(r["Fecha"]) : "—"}</td>
+                          <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
+                            <div>{r["Tipo mov."] || etiquetaClase(r)}{r.clase === "cierre" ? " (no suma)" : ""}</div>
+                            <div style={{ fontSize: 9, color: "var(--ink-soft)", whiteSpace: "nowrap" }}>
+                              {compTxt(r)}
+                              {r["Dep.Contra"] && <span style={{ color: "var(--gold)" }}> · {r.cant > 0 ? "desde" : "hacia"} {r["Dep.Contra"]}</span>}
+                            </div>
+                          </td>
+                          <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
+                            {r["Concepto"]}
+                            {r["Descrip. OTA"] && <div style={{ fontSize: 9, color: "var(--gold)" }}>{r["Descrip. OTA"]}</div>}
+                          </td>
+                          <td className="agri-td" style={{ ...tdSm, fontSize: 10, color: "var(--ink-soft)" }}>{r["Persona"]}</td>
+                          <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--green)", fontWeight: 600 }}>{r.cant > 0 ? fmtQ(r.cant) : ""}</td>
+                          <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--rust)", fontWeight: 600 }}>{r.cant < 0 ? fmtQ(-r.cant) : ""}</td>
+                          <td className="agri-td" style={{ ...tdSm, ...tdR, color: colorCant(r.saldoArt) }}>{fmtQ(r.saldoArt)}</td>
+                        </tr>
+                      ))}
+                    </React.Fragment>
+                  );
+                })}
+                {art.deps.length > 1 && (
+                  <tr style={{ background: "rgba(75,107,58,0.14)" }}>
+                    <td className="agri-td" colSpan={COLS_DET - 1} style={{ ...tdSm, fontSize: 12 }}>
+                      <strong style={{ marginRight: 12 }}>Total</strong>
+                      <span style={{ fontSize: 11, color: "var(--ink-soft)" }}>{composicion(art.comp)}</span>
+                    </td>
+                    <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 12, fontWeight: 700, color: colorCant(art.total) }}>{fmtCant(art.total, art.un)}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </td>
     </tr>
@@ -211,16 +172,13 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const [syncStatus, setSyncStatus] = useState(cloudDb ? "connecting" : "local");
   const fileInputRef = useRef(null);
 
-  const [vista, setVista] = useState("existencias");
   // Filtros
   const [tipo, setTipo] = useState("Todos");
   const [admin, setAdmin] = useState("Todos");
   const [deposito, setDeposito] = useState("Todos");
   const [familia, setFamilia] = useState("Todos");
-  const [campania, setCampania] = useState("Todos");
   const [buscar, setBuscar] = useState("");
   const [soloStock, setSoloStock] = useState(true);
-  const [desde, setDesde] = useState("");
   const [hasta, setHasta] = useState("");
   const [abiertos, setAbiertos] = useState({});
   const [avisosAbiertos, setAvisosAbiertos] = useState(false);
@@ -263,7 +221,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     }
   }, [slug, cloudDb]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const resetFiltros = () => { setTipo("Todos"); setAdmin("Todos"); setDeposito("Todos"); setFamilia("Todos"); setCampania("Todos"); setBuscar(""); setDesde(""); setHasta(""); };
+  const resetFiltros = () => { setTipo("Todos"); setAdmin("Todos"); setDeposito("Todos"); setFamilia("Todos"); setBuscar(""); setHasta(""); };
   const handleFile = useCallback(async (file) => {
     if (!file) return;
     setParsing(true); setError("");
@@ -293,7 +251,6 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const tipos = useMemo(() => lista("Tipo"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
   const admins = useMemo(() => lista("Admin"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
   const depositos = useMemo(() => lista("Deposito"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
-  const campanias = useMemo(() => lista("Campaña"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
   const familias = useMemo(() => lista("familia", rows.filter((r) => tipo === "Todos" || r["Tipo"] === tipo)), [rows, tipo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (familia !== "Todos" && !familias.includes(familia)) setFamilia("Todos"); }, [familias]); // eslint-disable-line react-hooks/exhaustive-deps
   const fechaMax = useMemo(() => rows.reduce((mx, r) => (r["Fecha"] > mx ? r["Fecha"] : mx), ""), [rows]);
@@ -324,7 +281,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
       depositos: new Set(pos.map((e) => e.dep)).size,
       articulos: new Set(pos.map((e) => e.artKey)).size,
       negativos: existencias.filter((e) => e.saldo < -0.005 && matchArt(e)).length,
-      ultimo: filasHasta.reduce((mx, r) => (r.clase !== "cierre" && r["Fecha"] > mx ? r["Fecha"] : mx), ""),
+      ultimo: filasHasta.reduce((u, r) => (r.clase !== "cierre" && r["Fecha"] && (!u || r["Fecha"] > u["Fecha"] || (r["Fecha"] === u["Fecha"] && r._i > u._i)) ? r : u), null),
     };
   }, [existencias, filasHasta, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
   // Una columna por depósito sólo si son pocos; si no, el reparto va en el desplegable
@@ -333,50 +290,10 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const nCols = 2 + (conColumnas ? depsConStock.length : 2) + 2;
   const toggleArt = (k) => setAbiertos((p) => ({ ...p, [k]: !p[k] }));
 
-  // ---------- Movimientos ----------
-  const filasPeriodo = useMemo(() => filasBase.filter((r) => r.clase !== "inicial" && r.clase !== "cierre"
-    && (campania === "Todos" || r["Campaña"] === campania)
-    && (!desde || !r["Fecha"] || r["Fecha"] >= desde) && (!hasta || !r["Fecha"] || r["Fecha"] <= hasta)
-    && (!buscarQ || ["Articulo", "familia", "Persona", "Concepto", "Comp.", "Numero", "Tipo mov.", "Dep.Contra", "Descrip. OTA"].some((k) => String(r[k] || "").toLowerCase().includes(buscarQ)))
-  ), [filasBase, campania, desde, hasta, buscarQ]);
-  const kpisMov = useMemo(() => {
-    const k = {};
-    ["ingreso", "consumo", "gasto", "ajuste", "traslado"].forEach((c) => {
-      const fs = filasPeriodo.filter((r) => r.clase === c);
-      const porUnidad = new Map();
-      // Traslados: sólo el lado del ingreso (el egreso del otro depósito es la misma mercadería)
-      fs.forEach((r) => { if (c !== "traslado" || r.cant > 0) sumarPorUnidad(porUnidad, r["Un."], c === "consumo" || c === "gasto" ? -r.cant : r.cant); });
-      k[c] = { n: fs.length, porUnidad, comps: new Set(fs.map((r) => [r["Comp."], r["Suc"], r["Numero"]].join("|"))).size };
-    });
-    k.proveedores = new Set(filasPeriodo.filter((r) => r.clase === "ingreso" && r["Persona"]).map((r) => r["Persona"])).size;
-    return k;
-  }, [filasPeriodo]);
-  const resumenArt = useMemo(() => resumenMovimientos(
-    filasBase.filter((r) => matchArt(r) && (campania === "Todos" || r.clase === "inicial" || r["Campaña"] === campania)), { desde, hasta })
-    .filter((e) => Math.abs(e.inicial) > 0.005 || e.movs > 0 || Math.abs(e.final) > 0.005)
-    .sort((a, b) => a.familia.localeCompare(b.familia) || a.art.localeCompare(b.art)), [filasBase, desde, hasta, campania, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
-  const agruparMovs = (fs, clave) => {
-    const m = new Map();
-    fs.forEach((r) => {
-      const k = clave(r);
-      if (!m.has(k)) m.set(k, { nombre: k, movs: 0, comps: new Set(), arts: new Set(), porUnidad: new Map(), ultima: "" });
-      const g = m.get(k);
-      g.movs += 1; g.comps.add([r["Comp."], r["Suc"], r["Numero"]].join("|")); g.arts.add(r.artKey);
-      sumarPorUnidad(g.porUnidad, r["Un."], Math.abs(r.cant));
-      if (r["Fecha"] > g.ultima) g.ultima = r["Fecha"];
-    });
-    return Array.from(m.values()).sort((a, b) => b.movs - a.movs || a.nombre.localeCompare(b.nombre));
-  };
-  const consumosConcepto = useMemo(() => agruparMovs(filasPeriodo.filter((r) => r.clase === "consumo" || r.clase === "gasto"), (r) => r["Concepto"] || "(sin concepto)"), [filasPeriodo]); // eslint-disable-line react-hooks/exhaustive-deps
-  const comprasProveedor = useMemo(() => agruparMovs(filasPeriodo.filter((r) => r.clase === "ingreso"), (r) => r["Persona"] || "(sin proveedor)"), [filasPeriodo]); // eslint-disable-line react-hooks/exhaustive-deps
-  const ajustes = useMemo(() => filasPeriodo.filter((r) => r.clase === "ajuste").sort((a, b) => (b["Fecha"] || "").localeCompare(a["Fecha"] || "")), [filasPeriodo]);
-
   // ---------- Detalle de movimientos (todas las filas filtradas, con apertura y cierre) ----------
-  const filasDetalle = useMemo(() => filasBase.filter((r) =>
-    (campania === "Todos" || r["Campaña"] === campania)
-    && (!desde || !r["Fecha"] || r["Fecha"] >= desde) && (!hasta || !r["Fecha"] || r["Fecha"] <= hasta)
-    && (!buscarQ || ["Articulo", "familia", "Persona", "Concepto", "Comp.", "Numero", "Tipo mov.", "Dep.Contra", "Descrip. OTA"].some((k) => String(r[k] || "").toLowerCase().includes(buscarQ)))
-  ), [filasBase, campania, desde, hasta, buscarQ]);
+  const filasDetalle = useMemo(() => filasHasta.filter((r) =>
+    (!buscarQ || ["Articulo", "familia", "Persona", "Concepto", "Comp.", "Numero", "Tipo mov.", "Dep.Contra", "Descrip. OTA"].some((k) => String(r[k] || "").toLowerCase().includes(buscarQ)))
+  ), [filasHasta, buscarQ]);
   const sorted = useMemo(() => {
     const arr = [...filasDetalle];
     const { key, dir } = sort;
@@ -389,7 +306,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     });
     return arr;
   }, [filasDetalle, sort]);
-  useEffect(() => { setPage(1); }, [tipo, admin, deposito, familia, campania, buscarQ, desde, hasta]);
+  useEffect(() => { setPage(1); }, [tipo, admin, deposito, familia, buscarQ, hasta]);
   const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const pageRows = sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const toggleSort = (key) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
@@ -424,24 +341,21 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
 
   // ---------- PDF ----------
   const filtrosTxt = () => {
-    const f = [["Modo", vista === "existencias" ? "Existencias" : "Movimientos"]];
+    const f = [];
     if (tipo !== "Todos") f.push(["Tipo", tipo]);
     if (admin !== "Todos") f.push(["Admin", admin]);
     if (deposito !== "Todos") f.push(["Depósito", deposito]);
     if (familia !== "Todos") f.push(["Familia", familia]);
     if (buscar.trim()) f.push(["Búsqueda", `"${buscar.trim()}"`]);
-    if (vista === "existencias") { f.push(["Stock al", fmtFecha(fechaRef)]); if (!soloStock) f.push(["Artículos", "también con saldo cero"]); }
-    else {
-      if (campania !== "Todos") f.push(["Campaña", campania]);
-      if (desde || hasta) f.push(["Período", `${desde ? fmtFecha(desde) : "inicio"} – ${hasta ? fmtFecha(hasta) : fmtFecha(fechaMax)}`]);
-    }
+    f.push(["Stock al", fmtFecha(fechaRef)]);
+    if (!soloStock) f.push(["Artículos", "también con saldo cero"]);
     return f;
   };
   const exportarPDF = async (modo, opciones = {}) => {
     const sangria = (t, n = 6) => ({ content: t, styles: { cellPadding: { top: 1.4, bottom: 1.4, left: n, right: 1.4 } } });
     const rojo = (v) => (v < -0.005 ? { textColor: [161, 70, 47] } : {});
     const tExist = {
-      titulo: "Existencias por artículo", nota: `Stock al ${fmtFecha(fechaRef)}. ${opciones.depositos ? "Debajo de cada artículo, su saldo en cada depósito y cómo se compone." : "Depósitos = depósitos con saldo distinto de cero."}`,
+      titulo: "Existencias por artículo", nota: `Stock al ${fmtFecha(fechaRef)}. Debajo de cada artículo, su saldo en cada depósito y cómo se compone${opciones.movimientos ? ", con los movimientos que lo forman (el cierre no suma)" : ""}.`,
       head: ["Familia / Artículo", "Un.", "Depósitos / composición", "Saldo", "Últ. ingreso", "Últ. egreso", "Cobertura"],
       align: [null, null, null, "right", null, null, "right"],
       body: (() => {
@@ -449,28 +363,21 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         let fam = null;
         articulos.forEach((a) => {
           if (a.familia !== fam) { fam = a.familia; out.push(filaGrupo(fam, 7)); }
-          out.push([sangria(a.art), a.un, opciones.depositos ? "" : a.deps.map((e) => e.dep).join(", "),
+          out.push([sangria(a.art), a.un, "",
             { content: fmtQ(a.total), styles: { fontStyle: "bold", ...rojo(a.total) } }, fmtFecha(a.ultIngreso) || "-", fmtFecha(a.ultEgreso) || "-",
             a.cobertura !== null ? `${fmtNum(a.cobertura)} días` : "-"]);
-          if (opciones.depositos) a.deps.forEach((e) => out.push([
-            sangria(e.dep, 12), "", CLASES_SALDO.filter((c) => Math.abs(e.comp[c] || 0) > 0.005).map((c) => `${CLASES[c].label} ${fmtSigno(e.comp[c])}`).join(" · "),
-            { content: fmtQ(e.saldo), styles: rojo(e.saldo) }, fmtFecha(e.ultIngreso) || "-", fmtFecha(e.ultEgreso) || "-", e.cobertura !== null ? `${fmtNum(e.cobertura)} días` : "-",
-          ]));
-        });
-        return out;
-      })(),
-    };
-    const tResumenArt = {
-      titulo: "Movimientos por artículo", nota: `${desde || hasta ? `Período ${desde ? fmtFecha(desde) : "inicio"} – ${hasta ? fmtFecha(hasta) : fmtFecha(fechaMax)}` : "Todo el período"}. Saldo inicial = apertura y movimientos anteriores al período. El cierre no suma.`,
-      head: ["Artículo", "Un.", "Saldo inicial", "Ingresos", "Consumos", "Gastos int.", "Ajustes", "Traslados", "Saldo final"],
-      align: [null, null, "right", "right", "right", "right", "right", "right", "right"],
-      body: (() => {
-        const out = [];
-        let fam = null;
-        resumenArt.forEach((e) => {
-          if (e.familia !== fam) { fam = e.familia; out.push(filaGrupo(fam, 9)); }
-          out.push([sangria(e.art), e.un, fmtQ(e.inicial), fmtQ(e.ingresos), fmtQ(e.consumos), fmtQ(e.gastos), fmtSigno(e.ajustes), fmtSigno(e.traslados),
-            { content: fmtQ(e.final), styles: { fontStyle: "bold", ...rojo(e.final) } }]);
+          const movs = opciones.movimientos ? kardex(filasPorArt.get(a.artKey) || []) : [];
+          a.deps.forEach((e) => {
+            out.push([
+              sangria(e.dep, 12), "", CLASES_SALDO.filter((c) => Math.abs(e.comp[c] || 0) > 0.005).map((c) => `${CLASES[c].label} ${fmtSigno(e.comp[c])}`).join(" · "),
+              { content: fmtQ(e.saldo), styles: rojo(e.saldo) }, fmtFecha(e.ultIngreso) || "-", fmtFecha(e.ultEgreso) || "-", e.cobertura !== null ? `${fmtNum(e.cobertura)} días` : "-",
+            ]);
+            movs.filter((r) => r["Deposito"] === e.dep).forEach((r) => out.push([
+              { ...sangria(`${fmtFecha(r["Fecha"])} ${r["Tipo mov."] || etiquetaClase(r)}${r.clase === "cierre" ? " (no suma)" : ""}`, 18), styles: { ...sangria("", 18).styles, fontSize: 6.5, textColor: [107, 94, 79] } },
+              "", { content: [compTxt(r), r["Concepto"] || r["Persona"], r["Descrip. OTA"]].filter(Boolean).join(" · "), styles: { fontSize: 6.5, textColor: [107, 94, 79] } },
+              { content: fmtSigno(r.cant), styles: { fontSize: 6.5 } }, "", "", { content: `saldo ${fmtQ(r.saldoArt)}`, styles: { fontSize: 6.5, textColor: [107, 94, 79] } },
+            ]));
+          });
         });
         return out;
       })(),
@@ -480,14 +387,14 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
       body: avisos.map((a) => [a.titulo, [a.detalle, ...a.items.slice(0, 12), a.items.length > 12 ? `y ${a.items.length - 12} más` : ""].filter(Boolean).join("\n")]),
     }] : [];
     await generarPDF({
-      modo, titulo: `Stock de Insumos · ${vista === "existencias" ? "Existencias" : "Movimientos"}`, cliente: clienteNombre || slug,
+      modo, titulo: "Stock de Insumos", cliente: clienteNombre || slug,
       filtros: filtrosTxt(), root: pdfRootRef.current, archivo: "Stock", encabezado: meta?.encabezado,
-      modoLabel: modo === "completo" ? `Completo${opciones.depositos ? " con depósitos" : ""}` : undefined,
-      tablas: vista === "existencias" ? [tExist, tResumenArt, ...tAvisos] : [tResumenArt, tExist, ...tAvisos],
+      modoLabel: modo === "completo" ? `Completo${opciones.movimientos ? " con movimientos" : ""}` : undefined,
+      tablas: [tExist, ...tAvisos],
     });
   };
 
-  const hayFiltros = tipo !== "Todos" || admin !== "Todos" || deposito !== "Todos" || familia !== "Todos" || campania !== "Todos" || buscar !== "" || desde !== "" || hasta !== "";
+  const hayFiltros = tipo !== "Todos" || admin !== "Todos" || deposito !== "Todos" || familia !== "Todos" || buscar !== "" || hasta !== "";
 
   // ---------- Sub-header ----------
   const subHeader = (
@@ -517,17 +424,6 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
           {onLogout && <button className="agri-btn agri-btn-outline" onClick={onLogout} title="Cerrar sesión"><LogOut size={14} /></button>}
         </>)}
       </div>
-    </div>
-  );
-
-  const selectorModo = (
-    <div style={{ display: "inline-flex", border: "1px solid var(--ink)", borderRadius: 6, overflow: "hidden" }}>
-      {[["existencias", "Existencias"], ["movimientos", "Movimientos"]].map(([k, l]) => (
-        <button key={k} onClick={() => setVista(k)}
-          style={{ border: "none", padding: "6px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", font: "inherit", background: vista === k ? "var(--ink)" : "transparent", color: vista === k ? "var(--paper)" : "var(--ink)" }}>
-          {l}
-        </button>
-      ))}
     </div>
   );
 
@@ -568,7 +464,13 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         <Kpi label="Depósitos con stock" valor={fmtNum(kpisExist.depositos)} />
         <Kpi label="Artículos con stock" valor={fmtNum(kpisExist.articulos)} />
         <Kpi label="Saldos negativos" valor={fmtNum(kpisExist.negativos)} color={kpisExist.negativos ? "var(--rust)" : undefined} sub={kpisExist.negativos ? "artículo y depósito; ver Control de datos" : undefined} />
-        <Kpi label="Último movimiento" valor={kpisExist.ultimo ? fmtFecha(kpisExist.ultimo) : "—"} />
+        <Kpi label="Último movimiento" valor={kpisExist.ultimo ? fmtFecha(kpisExist.ultimo["Fecha"]) : "—"}
+          sub={kpisExist.ultimo && (<>
+            <div>{[kpisExist.ultimo["Tipo mov."], compTxt(kpisExist.ultimo)].filter(Boolean).join(" · ")}</div>
+            <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={kpisExist.ultimo["Concepto"] || kpisExist.ultimo["Persona"] || ""}>
+              {kpisExist.ultimo["Concepto"] || kpisExist.ultimo["Persona"] || kpisExist.ultimo["Articulo"]}
+            </div>
+          </>)} />
       </div>
 
       <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
@@ -639,122 +541,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     </>
   );
 
-  // =========================================================================
-  // Modo Movimientos
-  // =========================================================================
-  const kpiMov = (c, label, color) => (
-    <Kpi label={label} color={color} valor={fmtNum(kpisMov[c].n)} sub={`movimientos${kpisMov[c].porUnidad.size ? ` · ${fmtUnidades(kpisMov[c].porUnidad, "")}` : ""}`} />
-  );
-  const tablaGrupoMovs = (lst, titulo, nota, colNombre) => (
-    <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden" }}>
-      <div style={{ padding: "12px 16px 10px" }}><Titulo derecha={nota}>{titulo}</Titulo></div>
-      <div style={{ overflowX: "auto", maxHeight: 360, overflowY: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 }}>
-          <thead>
-            <tr>
-              {[colNombre, "Comprob.", "Artículos", "Cantidad", "Última"].map((h, i) => (
-                <th key={h} className="agri-th" style={{ ...thS, textAlign: i === 0 || h === "Última" ? "left" : "right" }}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {lst.map((g) => (
-              <tr key={g.nombre} className="agri-tr">
-                <td className="agri-td" style={{ fontSize: 12, minWidth: 190 }}>{g.nombre}</td>
-                <td className="agri-td" style={tdR}>{fmtNum(g.comps.size)}</td>
-                <td className="agri-td" style={tdR}>{fmtNum(g.arts.size)}</td>
-                <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtUnidades(g.porUnidad)}</td>
-                <td className="agri-td" style={{ whiteSpace: "nowrap", fontSize: 12 }}>{fmtFecha(g.ultima)}</td>
-              </tr>
-            ))}
-            {lst.length === 0 && <tr><td colSpan={5} className="agri-td" style={{ textAlign: "center", padding: 24, color: "var(--ink-soft)" }}>Sin movimientos en el período.</td></tr>}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-
-  const vistaMovimientos = (
-    <>
-      <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 12, marginBottom: 20 }}>
-        {kpiMov("ingreso", "Ingresos", "var(--green)")}
-        {kpiMov("consumo", "Consumos en campo", "var(--rust)")}
-        {kpiMov("gasto", "Gastos internos", "var(--rust)")}
-        {kpiMov("traslado", "Traslados")}
-        {kpisMov.ajuste.n > 0 && kpiMov("ajuste", "Ajustes")}
-        <Kpi label="Proveedores" valor={fmtNum(kpisMov.proveedores)} sub={`${fmtNum(kpisMov.ingreso.comps)} comprobantes de ingreso`} />
-      </div>
-
-      <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
-        <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line)" }}>
-          <Titulo derecha={`${fmtNum(resumenArt.length)} artículos · saldo inicial = apertura${desde ? ` y movimientos antes del ${fmtFecha(desde)}` : ""} · el cierre no suma`}>Movimientos por artículo</Titulo>
-        </div>
-        <div style={{ overflowX: "auto", maxHeight: 560, overflowY: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>
-            <thead>
-              <tr>
-                {["Familia / Artículo", "Un.", "Saldo inicial", "Ingresos", "Consumos", "Gastos int.", "Ajustes", "Traslados", "Saldo final"].map((h, i) => (
-                  <th key={h} className="agri-th" style={{ ...thS, textAlign: i < 2 ? "left" : "right" }}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {resumenArt.map((e, i) => (
-                <React.Fragment key={e.key}>
-                  {(i === 0 || resumenArt[i - 1].familia !== e.familia) && (
-                    <tr style={{ background: "rgba(75,107,58,0.10)" }}>
-                      <td colSpan={9} className="agri-td" style={{ fontSize: 11, fontWeight: 700, padding: "6px 10px", textTransform: "uppercase" }}>{e.familia}</td>
-                    </tr>
-                  )}
-                  <tr className="agri-tr">
-                    <td className="agri-td" style={{ paddingLeft: 24, fontSize: 12 }}>{e.art}</td>
-                    <td className="agri-td" style={{ fontSize: 11, color: "var(--ink-soft)" }}>{e.un}</td>
-                    <td className="agri-td" style={{ ...tdR, color: e.inicial ? colorCant(e.inicial) : "var(--ink-soft)" }}>{e.inicial ? fmtQ(e.inicial) : "—"}</td>
-                    <td className="agri-td" style={{ ...tdR, color: e.ingresos ? "var(--green)" : "var(--ink-soft)" }}>{e.ingresos ? fmtQ(e.ingresos) : "—"}</td>
-                    <td className="agri-td" style={{ ...tdR, color: e.consumos ? "var(--rust)" : "var(--ink-soft)" }}>{e.consumos ? fmtQ(e.consumos) : "—"}</td>
-                    <td className="agri-td" style={{ ...tdR, color: e.gastos ? "var(--rust)" : "var(--ink-soft)" }}>{e.gastos ? fmtQ(e.gastos) : "—"}</td>
-                    <td className="agri-td" style={{ ...tdR, color: e.ajustes ? "var(--gold)" : "var(--ink-soft)" }}>{fmtSigno(e.ajustes)}</td>
-                    <td className="agri-td" style={{ ...tdR, color: "var(--ink-soft)" }}>{fmtSigno(e.traslados)}</td>
-                    <td className="agri-td" style={{ ...tdR, fontWeight: 700, color: colorCant(e.final) }}>{fmtQ(e.final)}</td>
-                  </tr>
-                </React.Fragment>
-              ))}
-              {resumenArt.length === 0 && <tr><td colSpan={9} className="agri-td" style={{ textAlign: "center", padding: 30, color: "var(--ink-soft)" }}>Ningún artículo coincide con los filtros.</td></tr>}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(460px,1fr))", gap: 14, marginBottom: 14 }}>
-        {tablaGrupoMovs(consumosConcepto, "Consumos y gastos por concepto", "lote y labor, o máquina", "Concepto")}
-        {tablaGrupoMovs(comprasProveedor, "Ingresos por proveedor", "compras y otros ingresos", "Proveedor")}
-      </div>
-
-      {ajustes.length > 0 && (
-        <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
-          <div style={{ padding: "12px 16px 10px" }}><Titulo derecha={`${fmtNum(ajustes.length)} ajustes`}>Ajustes de stock</Titulo></div>
-          <div style={{ overflowX: "auto", maxHeight: 300, overflowY: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 600 }}>
-              <thead><tr>{["Fecha", "Depósito", "Artículo", "Cantidad", "Responsable"].map((h) => <th key={h} className="agri-th" style={{ ...thS, textAlign: h === "Cantidad" ? "right" : "left" }}>{h}</th>)}</tr></thead>
-              <tbody>
-                {ajustes.map((r) => (
-                  <tr key={r._i} className="agri-tr">
-                    <td className="agri-td" style={{ whiteSpace: "nowrap" }}>{fmtFecha(r["Fecha"])}</td>
-                    <td className="agri-td">{r["Deposito"]}</td>
-                    <td className="agri-td" style={{ fontSize: 12 }}>{r["Articulo"]}</td>
-                    <td className="agri-td" style={{ ...tdR, fontWeight: 600, color: r.cant < 0 ? "var(--rust)" : "var(--green)" }}>{r.cant > 0 ? "+" : ""}{fmtCant(r.cant, r["Un."])}</td>
-                    <td className="agri-td" style={{ fontSize: 12 }}>{r["Persona"]}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </>
-  );
-
-  // Detalle de movimientos (en los dos modos), colapsable y paginado
+  // Detalle de movimientos, colapsable y paginado
   const COLS_DETALLE = [["Fecha", "Fecha"], ["Tipo mov.", "Tipo mov."], ["Numero", "Comprob."], ["Campaña", "Campaña"], ["Articulo", "Artículo"], ["Deposito", "Depósito"], ["Concepto", "Concepto / OTA"], ["Persona", "Persona"], ["cant", "Cantidad"]];
   const tablaDetalle = (
     <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden" }}>
@@ -815,7 +602,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const modoMovil = useModoMovil();
   const pdfMovil = usePdfMovil(exportarPDF);
   const [filtrosMovil, setFiltrosMovil] = useState(false);
-  const nFiltrosMovil = [deposito, familia, admin, campania].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0) + (desde ? 1 : 0) + (hasta ? 1 : 0);
+  const nFiltrosMovil = [deposito, familia, admin].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0) + (hasta ? 1 : 0);
   const familiasMovil = useMemo(() => {
     const m = new Map();
     articulos.forEach((a) => { if (!m.has(a.familia)) m.set(a.familia, []); m.get(a.familia).push(a); });
@@ -824,10 +611,10 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const vistaMovil = (
     <div className="mv">
       <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF_STOCK)} onPdf={pdfMovil.pedir}
-        nota={vista === "existencias" ? `stock al ${fmtFecha(fechaRef)}` : undefined}
+        nota={`stock al ${fmtFecha(fechaRef)}`}
         filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
       <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
-        onLimpiar={() => { setDeposito("Todos"); setFamilia("Todos"); setAdmin("Todos"); setCampania("Todos"); setBuscar(""); setDesde(""); setHasta(""); }}>
+        onLimpiar={() => { setDeposito("Todos"); setFamilia("Todos"); setAdmin("Todos"); setBuscar(""); setHasta(""); }}>
         <MCampoFiltro label="Depósito">
           <select className="agri-select" value={deposito} onChange={(e) => setDeposito(e.target.value)}>
             <option value="Todos">Todos los depósitos</option>
@@ -840,56 +627,30 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
             {familias.map((f) => <option key={f} value={f}>{f}</option>)}
           </select>
         </MCampoFiltro>
-        {vista === "movimientos" && campanias.length > 1 && (
-          <MCampoFiltro label="Campaña">
-            <select className="agri-select" value={campania} onChange={(e) => setCampania(e.target.value)}>
-              <option value="Todos">Todas las campañas</option>
-              {campanias.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </MCampoFiltro>
-        )}
-        {vista === "movimientos" && (
-          <MCampoFiltro label="Desde"><input className="agri-input" type="date" value={desde} min={fechaMin} max={hasta || fechaMax} onChange={(e) => setDesde(e.target.value)} /></MCampoFiltro>
-        )}
-        <MCampoFiltro label={vista === "existencias" ? "Stock al" : "Hasta"}><input className="agri-input" type="date" value={hasta} min={desde || fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
+        <MCampoFiltro label="Stock al"><input className="agri-input" type="date" value={hasta} min={fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
         <MCampoFiltro label="Buscar" ancho>
           <input className="agri-input" placeholder="Artículo, familia…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
         </MCampoFiltro>
       </MPanelFiltros>
-      <MSegmento opciones={[["existencias", "Existencias"], ["movimientos", "Movimientos"]]} valor={vista} onChange={setVista} />
       {tipos.length > 1 && <MChips valor={tipo} onChange={setTipo} opciones={[["Todos", "Todos"], ...tipos.map((t) => [t, t])]} />}
-      {vista === "existencias" ? (<>
-        <MKpis>
-          <MKpi label="Artículos con stock" valor={fmtNum(kpisExist.articulos)} sub={`${fmtNum(kpisExist.depositos)} depósitos`} />
-          <MKpi label="Saldos negativos" valor={fmtNum(kpisExist.negativos)} />
-        </MKpis>
-        <MTarjeta titulo="Artículos por depósito" sub="Tocá una familia, después un artículo para ver su stock en cada depósito.">
-          <MLista vacio="Sin stock" items={familiasMovil.map(([f, arts]) => ({
-            key: f, titulo: f, sub: `${arts.length} ${arts.length === 1 ? "artículo" : "artículos"}`, valor: "",
-            contenido: () => (
-              <MLista limite={15} textoMas="Ver todos los artículos" items={arts.map((a) => ({
-                key: a.artKey, titulo: a.art, sub: `${a.deps.length} ${a.deps.length === 1 ? "depósito" : "depósitos"}`,
-                valor: <span style={{ color: colorCant(a.total) }}>{fmtCant(a.total, a.un)}</span>,
-                contenido: () => <MFilas filas={a.deps.map((e) => [e.dep, <span style={{ color: colorCant(e.saldo) }}>{fmtQ(e.saldo)}</span>,
-                  CLASES_SALDO.filter((c) => Math.abs(e.comp[c] || 0) > 0.005).map((c) => `${CLASES[c].label} ${fmtSigno(e.comp[c])}`).join(" · ")])} />,
-              }))} />
-            ),
-          }))} />
-        </MTarjeta>
-      </>) : (<>
-        <MKpis>
-          <MKpi label="Ingresos" valor={fmtNum(kpisMov.ingreso.n)} sub={fmtUnidades(kpisMov.ingreso.porUnidad, "")} />
-          <MKpi label="Consumos en campo" valor={fmtNum(kpisMov.consumo.n)} sub={fmtUnidades(kpisMov.consumo.porUnidad, "")} />
-        </MKpis>
-        <MTarjeta titulo="Movimientos por artículo" sub="Saldo final; tocá un artículo para ver el detalle.">
-          <MLista limite={20} textoMas="Ver todos los artículos" items={resumenArt.map((e) => ({
-            key: e.key, titulo: e.art, sub: e.familia,
-            valor: <span style={{ color: colorCant(e.final) }}>{fmtCant(e.final, e.un)}</span>,
-            contenido: () => <MFilas filas={[["Saldo inicial", fmtQ(e.inicial)], ["Ingresos", fmtQ(e.ingresos)], ["Consumos en campo", fmtQ(e.consumos)], ["Gastos internos", fmtQ(e.gastos)], ["Ajustes", fmtSigno(e.ajustes)], ["Traslados", fmtSigno(e.traslados)]]} />,
-          }))} />
-        </MTarjeta>
-      </>)}
-      <MVerCompleto detalle="Composición de cada artículo por depósito, sus movimientos y destinos, proveedores, ajustes, detalle de movimientos y control de datos." />
+      <MKpis>
+        <MKpi label="Artículos con stock" valor={fmtNum(kpisExist.articulos)} sub={`${fmtNum(kpisExist.depositos)} depósitos`} />
+        <MKpi label="Saldos negativos" valor={fmtNum(kpisExist.negativos)} />
+      </MKpis>
+      <MTarjeta titulo="Artículos por depósito" sub="Tocá una familia, después un artículo para ver su stock en cada depósito.">
+        <MLista vacio="Sin stock" items={familiasMovil.map(([f, arts]) => ({
+          key: f, titulo: f, sub: `${arts.length} ${arts.length === 1 ? "artículo" : "artículos"}`, valor: "",
+          contenido: () => (
+            <MLista limite={15} textoMas="Ver todos los artículos" items={arts.map((a) => ({
+              key: a.artKey, titulo: a.art, sub: `${a.deps.length} ${a.deps.length === 1 ? "depósito" : "depósitos"}`,
+              valor: <span style={{ color: colorCant(a.total) }}>{fmtCant(a.total, a.un)}</span>,
+              contenido: () => <MFilas filas={a.deps.map((e) => [e.dep, <span style={{ color: colorCant(e.saldo) }}>{fmtQ(e.saldo)}</span>,
+                CLASES_SALDO.filter((c) => Math.abs(e.comp[c] || 0) > 0.005).map((c) => `${CLASES[c].label} ${fmtSigno(e.comp[c])}`).join(" · ")])} />,
+            }))} />
+          ),
+        }))} />
+      </MTarjeta>
+      <MVerCompleto detalle="Movimientos que forman el stock de cada depósito, detalle de movimientos y control de datos." />
     </div>
   );
 
@@ -928,13 +689,12 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                 <button className="agri-chip" data-active={tipo === "Todos"} onClick={() => setTipo("Todos")}>Todos los tipos</button>
                 {tipos.map((t) => <button key={t} className="agri-chip" data-active={tipo === t} onClick={() => setTipo(t)}>{t}</button>)}
               </div>
-              {selectorModo}
-            </div>
+                          </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
               <div style={{ position: "relative", flex: "1 1 220px" }}>
                 <Search size={14} style={{ position: "absolute", left: 9, top: 10, color: "var(--ink-soft)" }} />
                 <input className="agri-input" style={{ width: "100%", paddingLeft: 30 }} value={buscar} onChange={(e) => setBuscar(e.target.value)}
-                  placeholder={vista === "existencias" ? "Buscar artículo o familia…" : "Buscar artículo, proveedor, concepto, OTA…"} />
+                  placeholder="Buscar artículo o familia…" />
               </div>
               {admins.length > 1 && (
                 <select className="agri-select" value={admin} onChange={(e) => setAdmin(e.target.value)}>
@@ -950,28 +710,17 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                 <option value="Todos">Todas las familias</option>
                 {familias.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
-              {vista === "movimientos" && campanias.length > 1 && (
-                <select className="agri-select" value={campania} onChange={(e) => setCampania(e.target.value)}>
-                  <option value="Todos">Todas las campañas</option>
-                  {campanias.map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
-              )}
-              {vista === "movimientos" && (
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }}>Desde
-                  <input className="agri-input" type="date" value={desde} min={fechaMin} max={hasta || fechaMax} onChange={(e) => setDesde(e.target.value)} />
-                </label>
-              )}
               <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }}
-                title={vista === "existencias" ? "Stock a esa fecha. Vacío = hasta el último movimiento." : "Último día del período"}>
-                {vista === "existencias" ? "Stock al" : "Hasta"}
-                <input className="agri-input" type="date" value={hasta} min={desde || fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} />
+                title="Stock a esa fecha. Vacío = hasta el último movimiento.">
+                Stock al
+                <input className="agri-input" type="date" value={hasta} min={fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} />
               </label>
               {hayFiltros && <button className="agri-btn agri-btn-outline" onClick={resetFiltros}>✕ Limpiar</button>}
             </div>
           </div>
 
           {tarjetaAvisos}
-          {vista === "existencias" ? vistaExistencias : vistaMovimientos}
+          {vistaExistencias}
           {tablaDetalle}
         </>
       )}
