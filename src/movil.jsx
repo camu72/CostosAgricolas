@@ -207,7 +207,8 @@ export function MTarjeta({ titulo, sub, children, derecha }) {
   );
 }
 
-// Barras horizontales livianas (sin gráfico): una fila por ítem, con el valor escrito
+// Barras horizontales livianas (sin gráfico): una fila por ítem, con el valor escrito. Sin pista de fondo:
+// sólo se dibuja la parte llena (pedido del usuario, 14/12/2026).
 // items: [{ key, label, valor, texto, detalle?, color? }]
 export function MBarras({ items, vacio = "Sin datos", max }) {
   if (!items.length) return <div className="mv-vacio">{vacio}</div>;
@@ -383,8 +384,8 @@ export const ESTILOS_MOVIL = `
   .mv-barra-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mv-barra-texto { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .mv-barra-detalle { font-size: 11.5px; color: var(--ink-soft); margin-top: 3px; }
-  .mv-barra-fondo { height: 7px; background: var(--line); border-radius: 4px; overflow: hidden; display: flex; }
-  .mv-barra-fondo > div { height: 100%; border-radius: 4px; }
+  .mv-barra-fondo { height: 7px; border-radius: 4px; overflow: hidden; display: flex; }
+  .mv-barra-fondo > div { height: 100%; border-radius: 4px; min-width: 2px; }
   .mv-punto { width: 9px; height: 9px; border-radius: 2px; display: inline-block; flex: 0 0 auto; }
   .mv-lista { display: flex; flex-direction: column; }
   .mv-item { border-top: 1px solid var(--line); padding: 9px 0; }
