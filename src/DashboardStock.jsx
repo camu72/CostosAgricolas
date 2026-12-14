@@ -268,8 +268,11 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
 
   // ---------- Existencias ----------
   const existencias = useMemo(() => calcularExistencias(filasHasta, fechaRef), [filasHasta, fechaRef]);
-  const articulos = useMemo(() => existenciasPorArticulo(existencias.filter((e) => Math.abs(e.saldo) > 0.005 || !soloStock))
-    .filter((a) => matchArt(a)), [existencias, soloStock, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Con "sólo con stock", se ocultan los artículos sin saldo en ningún depósito. Dentro de un artículo
+  // listado se ven también los depósitos que quedaron en cero pero tienen movimientos, para poder
+  // controlar su composición (pedido del usuario, 14/12/2026).
+  const articulos = useMemo(() => existenciasPorArticulo(existencias.filter((e) => Math.abs(e.saldo) > 0.005 || e.movs > 0 || !soloStock))
+    .filter((a) => (!soloStock || a.deps.some((e) => Math.abs(e.saldo) > 0.005)) && matchArt(a)), [existencias, soloStock, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
   const filasPorArt = useMemo(() => {
     const m = new Map();
     filasHasta.forEach((r) => { if (!m.has(r.artKey)) m.set(r.artKey, []); m.get(r.artKey).push(r); });
