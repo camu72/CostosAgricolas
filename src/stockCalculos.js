@@ -148,17 +148,15 @@ const cero = (v) => (Math.abs(v) < 1e-6 ? 0 : v);
 /**
  * Existencias a una fecha: saldo de cada Depósito + Artículo, con su composición por clase de
  * movimiento (apertura, ingresos, traslados, consumos, gastos, ajustes). El cierre no suma.
- * @returns [{ key, dep, art, un, artKey, tipo, familia, saldo, comp:{clase:cant}, cierre, ultIngreso, ultEgreso, egreso30, cobertura, movs }]
+ * @returns [{ key, dep, art, un, artKey, tipo, familia, saldo, comp:{clase:cant}, cierre, ultIngreso, ultEgreso, movs }]
  */
-export function calcularExistencias(rows, fechaRef) {
+export function calcularExistencias(rows) {
   const m = new Map();
-  const ref = fechaRef || rows.reduce((mx, r) => (r["Fecha"] > mx ? r["Fecha"] : mx), "");
-  const desde30 = ref ? restarDias(ref, 30) : "";
   rows.forEach((r) => {
     const key = `${r["Deposito"]}||${r.artKey}`;
     if (!m.has(key)) m.set(key, {
       key, dep: r["Deposito"], art: r["Articulo"], un: r["Un."], artKey: r.artKey, tipo: r["Tipo"], familia: r.familia,
-      saldo: 0, comp: {}, cierre: null, ultIngreso: "", ultEgreso: "", egreso30: 0, movs: 0,
+      saldo: 0, comp: {}, cierre: null, ultIngreso: "", ultEgreso: "", movs: 0,
     });
     const e = m.get(key);
     if (r.clase === "cierre") { e.cierre = (e.cierre || 0) + r.cant; return; }
@@ -167,14 +165,11 @@ export function calcularExistencias(rows, fechaRef) {
     if (r.clase === "ingreso" && r["Fecha"] > e.ultIngreso) e.ultIngreso = r["Fecha"];
     if (r.clase === "consumo" || r.clase === "gasto") {
       if (r["Fecha"] > e.ultEgreso) e.ultEgreso = r["Fecha"];
-      if (r["Fecha"] && r["Fecha"] > desde30 && r["Fecha"] <= ref) e.egreso30 += -r.cant;
     }
   });
   return Array.from(m.values()).map((e) => {
     const saldo = cero(e.saldo);
-    // Cobertura: días que alcanza el saldo al ritmo de consumos y gastos de los últimos 30 días
-    const cobertura = saldo > 0 && e.egreso30 > 0 ? saldo / (e.egreso30 / 30) : null;
-    return { ...e, saldo, cobertura };
+    return { ...e, saldo };
   });
 }
 
@@ -182,7 +177,7 @@ export function calcularExistencias(rows, fechaRef) {
 export function existenciasPorArticulo(existencias) {
   const m = new Map();
   existencias.forEach((e) => {
-    if (!m.has(e.artKey)) m.set(e.artKey, { artKey: e.artKey, art: e.art, un: e.un, tipo: e.tipo, familia: e.familia, total: 0, comp: {}, deps: [], negativos: 0, ultIngreso: "", ultEgreso: "", egreso30: 0 });
+    if (!m.has(e.artKey)) m.set(e.artKey, { artKey: e.artKey, art: e.art, un: e.un, tipo: e.tipo, familia: e.familia, total: 0, comp: {}, deps: [], negativos: 0, ultIngreso: "", ultEgreso: "" });
     const a = m.get(e.artKey);
     a.deps.push(e);
     a.total += e.saldo;
@@ -190,14 +185,12 @@ export function existenciasPorArticulo(existencias) {
     Object.entries(e.comp).forEach(([c, v]) => { a.comp[c] = (a.comp[c] || 0) + v; });
     if (e.ultIngreso > a.ultIngreso) a.ultIngreso = e.ultIngreso;
     if (e.ultEgreso > a.ultEgreso) a.ultEgreso = e.ultEgreso;
-    a.egreso30 += e.egreso30;
   });
   return Array.from(m.values()).map((a) => {
     const total = cero(a.total);
     return {
       ...a, total,
       deps: a.deps.sort((x, y) => y.saldo - x.saldo || x.dep.localeCompare(y.dep)),
-      cobertura: total > 0 && a.egreso30 > 0 ? total / (a.egreso30 / 30) : null,
     };
   }).sort((a, b) => a.familia.localeCompare(b.familia) || a.art.localeCompare(b.art));
 }

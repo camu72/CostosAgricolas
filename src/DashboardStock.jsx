@@ -112,7 +112,6 @@ function DetalleArticulo({ art, filas, colSpan }) {
                           <span style={{ fontSize: 11, color: "var(--ink-soft)" }}>{composicion(e.comp)}</span>
                           <span style={{ fontSize: 10, color: "var(--ink-soft)" }}>
                             {fmtNum(movs.length)} {movs.length === 1 ? "movimiento" : "movimientos"}
-                            {e.cobertura !== null ? ` · cobertura ${fmtNum(e.cobertura)} días` : ""}
                           </span>
                         </td>
                         <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 12, fontWeight: 700, color: colorCant(e.saldo) }}>{fmtCant(e.saldo, art.un)}</td>
@@ -290,7 +289,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   // Una columna por depósito sólo si son pocos; si no, el reparto va en el desplegable
   const depsConStock = useMemo(() => Array.from(new Set(articulos.flatMap((a) => a.deps.map((e) => e.dep)))).sort(), [articulos]);
   const conColumnas = depsConStock.length > 1 && depsConStock.length <= MAX_COLS_DEPOSITO;
-  const nCols = 2 + (conColumnas ? depsConStock.length : 2) + 2;
+  const nCols = 2 + (conColumnas ? depsConStock.length : 2) + 1;
   const toggleArt = (k) => setAbiertos((p) => ({ ...p, [k]: !p[k] }));
 
   // ---------- Detalle de movimientos (todas las filas filtradas, con apertura y cierre) ----------
@@ -359,26 +358,25 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     const rojo = (v) => (v < -0.005 ? { textColor: [161, 70, 47] } : {});
     const tExist = {
       titulo: "Existencias por artículo", nota: `Stock al ${fmtFecha(fechaRef)}. Debajo de cada artículo, su saldo en cada depósito y cómo se compone${opciones.movimientos ? ", con los movimientos que lo forman (el cierre no suma)" : ""}.`,
-      head: ["Familia / Artículo", "Un.", "Depósitos / composición", "Saldo", "Últ. ingreso", "Últ. egreso", "Cobertura"],
-      align: [null, null, null, "right", null, null, "right"],
+      head: ["Familia / Artículo", "Un.", "Depósitos / composición", "Saldo", "Últ. ingreso", "Últ. egreso"],
+      align: [null, null, null, "right", null, null],
       body: (() => {
         const out = [];
         let fam = null;
         articulos.forEach((a) => {
-          if (a.familia !== fam) { fam = a.familia; out.push(filaGrupo(fam, 7)); }
+          if (a.familia !== fam) { fam = a.familia; out.push(filaGrupo(fam, 6)); }
           out.push([sangria(a.art), a.un, "",
-            { content: fmtQ(a.total), styles: { fontStyle: "bold", ...rojo(a.total) } }, fmtFecha(a.ultIngreso) || "-", fmtFecha(a.ultEgreso) || "-",
-            a.cobertura !== null ? `${fmtNum(a.cobertura)} días` : "-"]);
+            { content: fmtQ(a.total), styles: { fontStyle: "bold", ...rojo(a.total) } }, fmtFecha(a.ultIngreso) || "-", fmtFecha(a.ultEgreso) || "-"]);
           const movs = opciones.movimientos ? kardex(filasPorArt.get(a.artKey) || []) : [];
           a.deps.forEach((e) => {
             out.push([
               sangria(e.dep, 12), "", CLASES_SALDO.filter((c) => Math.abs(e.comp[c] || 0) > 0.005).map((c) => `${CLASES[c].label} ${fmtSigno(e.comp[c])}`).join(" · "),
-              { content: fmtQ(e.saldo), styles: rojo(e.saldo) }, fmtFecha(e.ultIngreso) || "-", fmtFecha(e.ultEgreso) || "-", e.cobertura !== null ? `${fmtNum(e.cobertura)} días` : "-",
+              { content: fmtQ(e.saldo), styles: rojo(e.saldo) }, fmtFecha(e.ultIngreso) || "-", fmtFecha(e.ultEgreso) || "-",
             ]);
             movs.filter((r) => r["Deposito"] === e.dep).forEach((r) => out.push([
               { ...sangria(`${fmtFecha(r["Fecha"])} ${r["Tipo mov."] || etiquetaClase(r)}${r.clase === "cierre" ? " (no suma)" : ""}`, 18), styles: { ...sangria("", 18).styles, fontSize: 6.5, textColor: [107, 94, 79] } },
               "", { content: [compTxt(r), r["Concepto"] || r["Persona"], r["Descrip. OTA"]].filter(Boolean).join(" · "), styles: { fontSize: 6.5, textColor: [107, 94, 79] } },
-              { content: fmtSigno(r.cant), styles: { fontSize: 6.5 } }, "", "", { content: `saldo ${fmtQ(r.saldoArt)}`, styles: { fontSize: 6.5, textColor: [107, 94, 79] } },
+              { content: fmtSigno(r.cant), styles: { fontSize: 6.5 } }, "", { content: `saldo ${fmtQ(r.saldoArt)}`, styles: { fontSize: 6.5, textColor: [107, 94, 79] } },
             ]));
           });
         });
@@ -498,7 +496,6 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                   ? depsConStock.map((d) => <th key={d} className="agri-th" style={{ ...thS, textAlign: "right" }}>{d}</th>)
                   : <><th className="agri-th" style={thS}>Depósitos</th><th className="agri-th" style={{ ...thS, textAlign: "right" }}>Últ. egreso</th></>}
                 <th className="agri-th" style={{ ...thS, textAlign: "right" }}>Saldo</th>
-                <th className="agri-th" style={{ ...thS, textAlign: "right" }}>Cobertura</th>
               </tr>
             </thead>
             <tbody>
@@ -530,7 +527,6 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                         <td className="agri-td" style={{ ...tdR, fontSize: 11, color: "var(--ink-soft)" }}>{a.ultEgreso ? fmtFecha(a.ultEgreso) : "—"}</td>
                       </>)}
                       <td className="agri-td" style={{ ...tdR, fontWeight: 700, color: colorCant(a.total) }}>{fmtCant(a.total, a.un)}{a.negativos > 0 && a.total >= 0 && <span title={`${a.negativos} depósitos en negativo`} style={{ color: "var(--rust)" }}> *</span>}</td>
-                      <td className="agri-td" style={{ ...tdR, fontSize: 11, color: a.cobertura !== null && a.cobertura < 15 ? "var(--rust)" : "var(--ink-soft)" }}>{a.cobertura !== null ? `${fmtNum(a.cobertura)} días` : "—"}</td>
                     </tr>
                     {ab && <DetalleArticulo art={a} filas={filasPorArt.get(a.artKey) || []} colSpan={nCols} />}
                   </React.Fragment>
