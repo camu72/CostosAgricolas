@@ -292,8 +292,8 @@ export function controlDatos(rows, existencias) {
 // Formatos
 // ---------------------------------------------------------------------------
 export const fmtNum = (n, d = 0) => new Intl.NumberFormat("es-AR", { maximumFractionDigits: d, minimumFractionDigits: d }).format(Math.abs(n || 0) < 0.5 * 10 ** -d ? 0 : n);
-// Cantidades: sin decimales si es entera, si no con hasta 2
-export const fmtQ = (n) => fmtNum(n, Math.abs((n || 0) - Math.round(n || 0)) < 0.005 ? 0 : 2);
+// Cantidades de stock: siempre con 2 decimales (pedido del usuario, 14/12/2026)
+export const fmtQ = (n) => fmtNum(n, 2);
 export const fmtCant = (n, un) => `${fmtQ(n)}${un ? ` ${un}` : ""}`;
 export const fmtFecha = (iso) => {
   if (!iso) return "";
