@@ -7,10 +7,10 @@ import {
 import { ref as dbRef, onValue, set as dbSet } from "firebase/database";
 import { PdfMenu, generarPDF, filaGrupo, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
-import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MChips, MKpis, MKpi, MTarjeta, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
+import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MSegmento, MChips, MKpis, MKpi, MTarjeta, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
 import {
   NODO_STOCK, COLS_STOCK, REQUERIDAS_STOCK, alinearColumnas, prepararFilas, calcularExistencias, existenciasPorArticulo,
-  kardex, controlDatos, CLASES, CLASES_SALDO, etiquetaClase,
+  kardex, recepcionYUso, controlDatos, CLASES, CLASES_SALDO, etiquetaClase,
   fmtNum, fmtQ, fmtCant, fmtFecha,
 } from "./stockCalculos.js";
 
@@ -63,7 +63,7 @@ const tdSm = { padding: "4px 7px", fontSize: 11 };
 const compTxt = (r) => [r["Comp."], [r["Suc"], r["Numero"]].filter(Boolean).join("-")].filter(Boolean).join(" ");
 const COLS_DET = 7;
 
-function DetalleArticulo({ art, filas, colSpan }) {
+function DetalleArticulo({ art, filas, colSpan, filtroMov }) {
   const [cerrados, setCerrados] = useState({});
   // Kardex por depósito, en orden de fecha, con el saldo acumulado (el cierre se muestra pero no suma)
   const porDep = useMemo(() => {
@@ -71,6 +71,9 @@ function DetalleArticulo({ art, filas, colSpan }) {
     kardex(filas).forEach((r) => { if (!m.has(r["Deposito"])) m.set(r["Deposito"], []); m.get(r["Deposito"]).push(r); });
     return m;
   }, [filas]);
+  // Con un tipo de movimiento o una búsqueda activa, sólo se ven los depósitos y movimientos que coinciden
+  // (los saldos y la composición siguen siendo los completos)
+  const depsVisibles = filtroMov ? art.deps.filter((e) => (porDep.get(e.dep) || []).some(filtroMov)) : art.deps;
   const toggle = (d) => setCerrados((p) => ({ ...p, [d]: !p[d] }));
   const todosCerrados = art.deps.every((e) => cerrados[e.dep]);
   const composicion = (comp) => CLASES_SALDO.filter((c) => Math.abs(comp[c] || 0) > 0.005).map((c) => (
@@ -99,9 +102,10 @@ function DetalleArticulo({ art, filas, colSpan }) {
                 </tr>
               </thead>
               <tbody>
-                {art.deps.map((e) => {
+                {depsVisibles.map((e) => {
                   const ab = !cerrados[e.dep];
-                  const movs = porDep.get(e.dep) || [];
+                  const todos = porDep.get(e.dep) || [];
+                  const movs = filtroMov ? todos.filter(filtroMov) : todos;
                   return (
                     <React.Fragment key={e.dep}>
                       <tr onClick={() => toggle(e.dep)} style={{ cursor: "pointer", background: "rgba(75,107,58,0.08)" }}>
@@ -111,7 +115,7 @@ function DetalleArticulo({ art, filas, colSpan }) {
                           </span>
                           <span style={{ fontSize: 11, color: "var(--ink-soft)" }}>{composicion(e.comp)}</span>
                           <span style={{ fontSize: 10, color: "var(--ink-soft)" }}>
-                            {fmtNum(movs.length)} {movs.length === 1 ? "movimiento" : "movimientos"}
+                            {filtroMov ? `${fmtNum(movs.length)} de ${fmtNum(todos.length)}` : fmtNum(movs.length)} {todos.length === 1 ? "movimiento" : "movimientos"}
                           </span>
                         </td>
                         <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 12, fontWeight: 700, color: colorCant(e.saldo) }}>{fmtCant(e.saldo, art.un)}</td>
@@ -157,6 +161,111 @@ function DetalleArticulo({ art, filas, colSpan }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Recepción y uso: desplegable de un artículo. Por depósito, cada recepción con los usos que se le
+// asignaron (FIFO, ver recepcionYUso en stockCalculos.js).
+// ---------------------------------------------------------------------------
+const origenTxt = (r) => (r.clase === "traslado" ? `Traslado desde ${r["Dep.Contra"] || "otro depósito"}` : r.clase === "inicial" ? "Apertura" : r["Persona"] || "");
+const destinoTxt = (r) => (r.clase === "traslado" ? `Traslado hacia ${r["Dep.Contra"] || "otro depósito"}` : r["Concepto"] || r["Persona"] || etiquetaClase(r));
+const diasTxt = (d) => (d === null || d === undefined ? "" : d === 0 ? "mismo día" : d > 0 ? `a ${fmtNum(d)} ${d === 1 ? "día" : "días"}` : `${fmtNum(-d)} ${d === -1 ? "día" : "días"} antes`);
+
+function DetalleRecepcion({ art, colSpan }) {
+  const [cerrados, setCerrados] = useState({});
+  const toggle = (k) => setCerrados((p) => ({ ...p, [k]: !p[k] }));
+  return (
+    <tr>
+      <td colSpan={colSpan} style={{ padding: 0, background: "var(--paper)" }}>
+        <div style={{ margin: "0 0 4px 24px", padding: 12, background: "var(--paper-raised)", borderLeft: "3px solid var(--gold)", borderRadius: "0 0 8px 8px" }}>
+          <div style={{ overflowX: "auto", maxHeight: 560, overflowY: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 820 }}>
+              <thead>
+                <tr>
+                  {["Fecha", "Tipo / Comprobante", "Proveedor u origen / Dónde se usó", "Recibido", "Usado", "Queda"].map((h, i) => (
+                    <th key={h} className="agri-th" style={{ ...thS, zIndex: 1, fontSize: 9, padding: "5px 7px", textAlign: i >= 3 ? "right" : "left" }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {art.deps.map((d) => (
+                  <React.Fragment key={d.dep}>
+                    <tr style={{ background: "rgba(75,107,58,0.08)" }}>
+                      <td className="agri-td" colSpan={3} style={{ ...tdSm, fontSize: 12, fontWeight: 700 }}>{d.dep}
+                        <span style={{ fontWeight: 400, fontSize: 10, color: "var(--ink-soft)", marginLeft: 8 }}>{fmtNum(d.lotes.length)} {d.lotes.length === 1 ? "recepción" : "recepciones"}</span>
+                      </td>
+                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.recibido)}</td>
+                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.usado)}</td>
+                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.recibido - d.usado)}</td>
+                    </tr>
+                    {d.lotes.map((l) => {
+                      const k = `${d.dep}|${l.fila._i}`;
+                      const ab = !cerrados[k];
+                      return (
+                        <React.Fragment key={k}>
+                          <tr className="agri-tr" onClick={() => l.usos.length && toggle(k)} style={{ cursor: l.usos.length ? "pointer" : "default" }}>
+                            <td className="agri-td" style={{ ...tdSm, whiteSpace: "nowrap", fontWeight: 600 }}>
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                                {l.usos.length ? (ab ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span style={{ width: 12 }} />}
+                                {l.fecha ? fmtFecha(l.fecha) : "—"}
+                              </span>
+                            </td>
+                            <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
+                              <div>{l.fila["Tipo mov."] || etiquetaClase(l.fila)}</div>
+                              <div style={{ fontSize: 9, color: "var(--ink-soft)" }}>{compTxt(l.fila)}</div>
+                            </td>
+                            <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
+                              <div style={{ fontWeight: 600 }}>{origenTxt(l.fila)}</div>
+                              {l.fila["Concepto"] && <div style={{ fontSize: 9, color: "var(--ink-soft)" }}>{l.fila["Concepto"]}</div>}
+                            </td>
+                            <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--green)", fontWeight: 600 }}>{fmtQ(l.cant)}</td>
+                            <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--rust)", fontWeight: 600 }}>{l.usado > 0.005 ? fmtQ(l.usado) : "—"}</td>
+                            <td className="agri-td" style={{ ...tdSm, ...tdR }}>{fmtQ(l.cant - l.usado)}</td>
+                          </tr>
+                          {ab && l.usos.map((u, j) => (
+                            <tr key={j} className="agri-tr">
+                              <td className="agri-td" style={{ ...tdSm, paddingLeft: 30, whiteSpace: "nowrap", color: "var(--ink-soft)" }}>
+                                {u.fila["Fecha"] ? fmtFecha(u.fila["Fecha"]) : "—"}
+                                <div style={{ fontSize: 9, color: u.dias < 0 ? "var(--gold)" : "var(--ink-soft)" }}>{diasTxt(u.dias)}</div>
+                              </td>
+                              <td className="agri-td" style={{ ...tdSm, fontSize: 10, color: "var(--ink-soft)" }}>
+                                <div>{u.fila["Tipo mov."] || etiquetaClase(u.fila)}</div>
+                                <div style={{ fontSize: 9 }}>{compTxt(u.fila)}</div>
+                              </td>
+                              <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
+                                {destinoTxt(u.fila)}
+                                {u.fila["Descrip. OTA"] && <div style={{ fontSize: 9, color: "var(--gold)" }}>{u.fila["Descrip. OTA"]}</div>}
+                              </td>
+                              <td className="agri-td" style={tdSm} />
+                              <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--rust)" }}>{fmtQ(u.cant)}</td>
+                              <td className="agri-td" style={tdSm} />
+                            </tr>
+                          ))}
+                        </React.Fragment>
+                      );
+                    })}
+                    {d.sinRecepcion.map((s, j) => (
+                      <tr key={`s${j}`} className="agri-tr" style={{ background: "rgba(161,70,47,0.06)" }}>
+                        <td className="agri-td" style={{ ...tdSm, paddingLeft: 30, whiteSpace: "nowrap" }}>{fmtFecha(s.fila["Fecha"])}</td>
+                        <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>{s.fila["Tipo mov."]}<div style={{ fontSize: 9, color: "var(--ink-soft)" }}>{compTxt(s.fila)}</div></td>
+                        <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
+                          <span style={{ color: "var(--rust)", fontWeight: 600 }}>Sin recepción que lo cubra · </span>{destinoTxt(s.fila)}
+                          {s.fila["Descrip. OTA"] && <div style={{ fontSize: 9, color: "var(--gold)" }}>{s.fila["Descrip. OTA"]}</div>}
+                        </td>
+                        <td className="agri-td" style={tdSm} />
+                        <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--rust)" }}>{fmtQ(s.cant)}</td>
+                        <td className="agri-td" style={tdSm} />
+                      </tr>
+                    ))}
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
 export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clienteNombre }) {
   const pdfRootRef = useRef(null);
   const storageKey = `${STORAGE_KEY}-${slug}`;
@@ -177,9 +286,13 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const [deposito, setDeposito] = useState("Todos");
   const [familia, setFamilia] = useState("Todos");
   const [buscar, setBuscar] = useState("");
+  const [vista, setVista] = useState("existencias");   // existencias | recepcion
+  const [tipoMov, setTipoMov] = useState("Todos");
+  const [desde, setDesde] = useState("");
   const [soloStock, setSoloStock] = useState(true);
   const [hasta, setHasta] = useState("");
   const [abiertos, setAbiertos] = useState({});
+  const [abiertosRec, setAbiertosRec] = useState({});
   const [avisosAbiertos, setAvisosAbiertos] = useState(false);
   // Detalle de movimientos
   const [showDetalle, setShowDetalle] = useState(false);
@@ -220,7 +333,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     }
   }, [slug, cloudDb]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const resetFiltros = () => { setTipo("Todos"); setAdmin("Todos"); setDeposito("Todos"); setFamilia("Todos"); setBuscar(""); setHasta(""); };
+  const resetFiltros = () => { setTipo("Todos"); setAdmin("Todos"); setDeposito("Todos"); setFamilia("Todos"); setBuscar(""); setTipoMov("Todos"); setDesde(""); setHasta(""); };
   const handleFile = useCallback(async (file) => {
     if (!file) return;
     setParsing(true); setError("");
@@ -250,6 +363,8 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const tipos = useMemo(() => lista("Tipo"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
   const admins = useMemo(() => lista("Admin"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
   const depositos = useMemo(() => lista("Deposito"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
+  const tiposMov = useMemo(() => lista("Tipo mov.", rows.filter((r) => vista === "existencias" || r.cant > 0)), [rows, vista]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (tipoMov !== "Todos" && !tiposMov.includes(tipoMov)) setTipoMov("Todos"); }, [tiposMov]); // eslint-disable-line react-hooks/exhaustive-deps
   const familias = useMemo(() => lista("familia", rows.filter((r) => tipo === "Todos" || r["Tipo"] === tipo)), [rows, tipo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (familia !== "Todos" && !familias.includes(familia)) setFamilia("Todos"); }, [familias]); // eslint-disable-line react-hooks/exhaustive-deps
   const fechaMax = useMemo(() => rows.reduce((mx, r) => (r["Fecha"] > mx ? r["Fecha"] : mx), ""), [rows]);
@@ -258,6 +373,11 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   // ---------- Filtrado ----------
   const buscarQ = buscar.trim().toLowerCase();
   const matchArt = (a) => !buscarQ || [a.art ?? a["Articulo"], a.familia].some((v) => String(v || "").toLowerCase().includes(buscarQ));
+  // La búsqueda también encuentra movimientos por comprobante, concepto, proveedor, OTA o tipo de movimiento
+  const CAMPOS_BUSQUEDA = ["Articulo", "familia", "Persona", "Concepto", "Comp.", "Numero", "Tipo mov.", "Dep.Contra", "Descrip. OTA"];
+  const matchTexto = (r) => !buscarQ || CAMPOS_BUSQUEDA.some((k) => String(r[k] ?? "").toLowerCase().includes(buscarQ)) || compTxt(r).toLowerCase().includes(buscarQ);
+  const matchMov = (r) => (tipoMov === "Todos" || r["Tipo mov."] === tipoMov) && matchTexto(r);
+  const filtroMovActivo = tipoMov !== "Todos" || !!buscarQ;
   const filasBase = useMemo(() => rows.filter((r) =>
     (tipo === "Todos" || r["Tipo"] === tipo) && (admin === "Todos" || r["Admin"] === admin)
     && (deposito === "Todos" || r["Deposito"] === deposito) && (familia === "Todos" || r.familia === familia)
@@ -265,18 +385,20 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const filasHasta = useMemo(() => filasBase.filter((r) => !hasta || !r["Fecha"] || r["Fecha"] <= hasta), [filasBase, hasta]);
   const fechaRef = hasta || fechaMax;
 
+  const filasPorArt = useMemo(() => {
+    const m = new Map();
+    filasHasta.forEach((r) => { if (!m.has(r.artKey)) m.set(r.artKey, []); m.get(r.artKey).push(r); });
+    return m;
+  }, [filasHasta]);
+
   // ---------- Existencias ----------
   const existencias = useMemo(() => calcularExistencias(filasHasta, fechaRef), [filasHasta, fechaRef]);
   // Con "sólo con stock", se ocultan los artículos sin saldo en ningún depósito. Dentro de un artículo
   // listado se ven también los depósitos que quedaron en cero pero tienen movimientos, para poder
   // controlar su composición (pedido del usuario, 14/12/2026).
   const articulos = useMemo(() => existenciasPorArticulo(existencias.filter((e) => Math.abs(e.saldo) > 0.005 || e.movs > 0 || !soloStock))
-    .filter((a) => (!soloStock || a.deps.some((e) => Math.abs(e.saldo) > 0.005)) && matchArt(a)), [existencias, soloStock, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
-  const filasPorArt = useMemo(() => {
-    const m = new Map();
-    filasHasta.forEach((r) => { if (!m.has(r.artKey)) m.set(r.artKey, []); m.get(r.artKey).push(r); });
-    return m;
-  }, [filasHasta]);
+    .filter((a) => (!soloStock || a.deps.some((e) => Math.abs(e.saldo) > 0.005))
+      && (!filtroMovActivo || matchArt(a) && tipoMov === "Todos" || (filasPorArt.get(a.artKey) || []).some(matchMov))), [existencias, soloStock, buscarQ, tipoMov, filasPorArt]); // eslint-disable-line react-hooks/exhaustive-deps
   const kpisExist = useMemo(() => {
     const pos = existencias.filter((e) => e.saldo > 0.005 && matchArt(e));
     return {
@@ -293,9 +415,39 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const toggleArt = (k) => setAbiertos((p) => ({ ...p, [k]: !p[k] }));
 
   // ---------- Detalle de movimientos (todas las filas filtradas, con apertura y cierre) ----------
-  const filasDetalle = useMemo(() => filasHasta.filter((r) =>
-    (!buscarQ || ["Articulo", "familia", "Persona", "Concepto", "Comp.", "Numero", "Tipo mov.", "Dep.Contra", "Descrip. OTA"].some((k) => String(r[k] || "").toLowerCase().includes(buscarQ)))
-  ), [filasHasta, buscarQ]);
+  const filasDetalle = useMemo(() => filasHasta.filter((r) => (vista !== "recepcion" || !desde || !r["Fecha"] || r["Fecha"] >= desde) && matchMov(r)), [filasHasta, buscarQ, tipoMov, desde, vista]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------- Recepción y uso ----------
+  // La asignación se hace con todos los movimientos hasta la fecha; los filtros eligen qué recepciones se ven.
+  const recepciones = useMemo(() => {
+    if (vista !== "recepcion") return [];
+    const m = new Map();
+    recepcionYUso(filasHasta).forEach((g) => {
+      const artTxt = matchArt(g);
+      const lotes = g.lotes.filter((l) => (!desde || (l.fecha || "") >= desde)
+        && (tipoMov === "Todos" || l.fila["Tipo mov."] === tipoMov)
+        && (artTxt || matchTexto(l.fila) || l.usos.some((u) => matchTexto(u.fila))));
+      const sinRecepcion = tipoMov === "Todos" ? g.sinRecepcion.filter((s) => (!desde || (s.fila["Fecha"] || "") >= desde) && (artTxt || matchTexto(s.fila))) : [];
+      if (!lotes.length && !sinRecepcion.length) return;
+      if (!m.has(g.artKey)) m.set(g.artKey, { artKey: g.artKey, art: g.art, un: g.un, familia: g.familia, deps: [], recibido: 0, usado: 0, nLotes: 0, nSin: 0 });
+      const a = m.get(g.artKey);
+      const recibido = lotes.reduce((t, l) => t + l.cant, 0), usado = lotes.reduce((t, l) => t + l.usado, 0);
+      a.deps.push({ dep: g.dep, lotes, sinRecepcion, recibido, usado });
+      a.recibido += recibido; a.usado += usado; a.nLotes += lotes.length; a.nSin += sinRecepcion.length;
+    });
+    return Array.from(m.values()).map((a) => ({ ...a, deps: a.deps.sort((x, y) => x.dep.localeCompare(y.dep)) }))
+      .sort((a, b) => a.familia.localeCompare(b.familia) || a.art.localeCompare(b.art));
+  }, [vista, filasHasta, desde, tipoMov, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
+  const kpisRecep = useMemo(() => {
+    const lotes = recepciones.flatMap((a) => a.deps.flatMap((d) => d.lotes));
+    return {
+      recepciones: lotes.length,
+      articulos: recepciones.length,
+      proveedores: new Set(lotes.filter((l) => l.fila.clase === "ingreso" && l.fila["Persona"]).map((l) => l.fila["Persona"])).size,
+      sinUsar: lotes.filter((l) => l.usado < 0.005).length,
+      sinRecepcion: recepciones.reduce((t, a) => t + a.nSin, 0),
+    };
+  }, [recepciones]);
   const sorted = useMemo(() => {
     const arr = [...filasDetalle];
     const { key, dir } = sort;
@@ -308,7 +460,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     });
     return arr;
   }, [filasDetalle, sort]);
-  useEffect(() => { setPage(1); }, [tipo, admin, deposito, familia, buscarQ, hasta]);
+  useEffect(() => { setPage(1); }, [tipo, admin, deposito, familia, buscarQ, tipoMov, desde, hasta]);
   const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const pageRows = sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const toggleSort = (key) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
@@ -343,14 +495,15 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
 
   // ---------- PDF ----------
   const filtrosTxt = () => {
-    const f = [];
+    const f = [["Modo", vista === "recepcion" ? "Recepción y uso" : "Existencias"]];
     if (tipo !== "Todos") f.push(["Tipo", tipo]);
+    if (tipoMov !== "Todos") f.push([vista === "recepcion" ? "Recepciones" : "Movimientos", tipoMov]);
     if (admin !== "Todos") f.push(["Admin", admin]);
     if (deposito !== "Todos") f.push(["Depósito", deposito]);
     if (familia !== "Todos") f.push(["Familia", familia]);
     if (buscar.trim()) f.push(["Búsqueda", `"${buscar.trim()}"`]);
-    f.push(["Stock al", fmtFecha(fechaRef)]);
-    if (!soloStock) f.push(["Artículos", "también con saldo cero"]);
+    if (vista === "recepcion") f.push(["Período", `${desde ? fmtFecha(desde) : "inicio"} – ${fmtFecha(fechaRef)}`]);
+    else { f.push(["Stock al", fmtFecha(fechaRef)]); if (!soloStock) f.push(["Artículos", "también con saldo cero"]); }
     return f;
   };
   const exportarPDF = async (modo, opciones = {}) => {
@@ -383,19 +536,44 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         return out;
       })(),
     };
+    const gris = { fontSize: 6.5, textColor: [107, 94, 79] };
+    const tRecep = {
+      titulo: "Recepción y uso", nota: "Cada recepción con los usos que se le asignaron en orden de llegada (primero entrado, primero usado). Días = desde la recepción hasta el uso.",
+      head: ["Artículo / Depósito / Recepción", "Comprobante", "Proveedor u origen / Dónde se usó", "Recibido", "Usado", "Queda"],
+      align: [null, null, null, "right", "right", "right"],
+      body: (() => {
+        const out = [];
+        let fam = null;
+        recepciones.forEach((a) => {
+          if (a.familia !== fam) { fam = a.familia; out.push(filaGrupo(fam, 6)); }
+          out.push([{ ...sangria(`${a.art} (${a.un})`), styles: { ...sangria("").styles, fontStyle: "bold" } }, "", "", fmtQ(a.recibido), fmtQ(a.usado), fmtQ(a.recibido - a.usado)]);
+          a.deps.forEach((d) => {
+            out.push([sangria(d.dep, 10), "", "", fmtQ(d.recibido), fmtQ(d.usado), fmtQ(d.recibido - d.usado)]);
+            d.lotes.forEach((l) => {
+              out.push([sangria(`${fmtFecha(l.fecha)} ${l.fila["Tipo mov."] || ""}`, 14), compTxt(l.fila), origenTxt(l.fila), fmtQ(l.cant), fmtQ(l.usado), fmtQ(l.cant - l.usado)]);
+              l.usos.forEach((u) => out.push([{ ...sangria(`${fmtFecha(u.fila["Fecha"])} ${diasTxt(u.dias)}`, 20), styles: { ...sangria("", 20).styles, ...gris } },
+                { content: compTxt(u.fila), styles: gris }, { content: [destinoTxt(u.fila), u.fila["Descrip. OTA"]].filter(Boolean).join(" · "), styles: gris }, "", { content: fmtQ(u.cant), styles: gris }, ""]));
+            });
+            d.sinRecepcion.forEach((x) => out.push([{ ...sangria(fmtFecha(x.fila["Fecha"]), 20), styles: { ...sangria("", 20).styles, fontSize: 6.5, textColor: [161, 70, 47] } },
+              { content: compTxt(x.fila), styles: gris }, { content: `Sin recepción que lo cubra · ${destinoTxt(x.fila)}`, styles: { fontSize: 6.5, textColor: [161, 70, 47] } }, "", { content: fmtQ(x.cant), styles: gris }, ""]));
+          });
+        });
+        return out;
+      })(),
+    };
     const tAvisos = avisos.length ? [{
       titulo: "Control de datos", head: ["Aviso", "Detalle"], align: [null, null],
       body: avisos.map((a) => [a.titulo, [a.detalle, ...a.items.slice(0, 12), a.items.length > 12 ? `y ${a.items.length - 12} más` : ""].filter(Boolean).join("\n")]),
     }] : [];
     await generarPDF({
-      modo, titulo: "Stock de Insumos", cliente: clienteNombre || slug,
+      modo, titulo: vista === "recepcion" ? "Stock de Insumos · Recepción y uso" : "Stock de Insumos", cliente: clienteNombre || slug,
       filtros: filtrosTxt(), root: pdfRootRef.current, archivo: "Stock", encabezado: meta?.encabezado,
       modoLabel: modo === "completo" ? `Completo${opciones.movimientos ? " con movimientos" : ""}` : undefined,
-      tablas: [tExist, ...tAvisos],
+      tablas: vista === "recepcion" ? [tRecep, ...tAvisos] : [tExist, ...tAvisos],
     });
   };
 
-  const hayFiltros = tipo !== "Todos" || admin !== "Todos" || deposito !== "Todos" || familia !== "Todos" || buscar !== "" || hasta !== "";
+  const hayFiltros = tipo !== "Todos" || admin !== "Todos" || deposito !== "Todos" || familia !== "Todos" || buscar !== "" || tipoMov !== "Todos" || desde !== "" || hasta !== "";
 
   // ---------- Sub-header ----------
   const subHeader = (
@@ -528,11 +706,72 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                       </>)}
                       <td className="agri-td" style={{ ...tdR, fontWeight: 700, color: colorCant(a.total) }}>{fmtCant(a.total, a.un)}{a.negativos > 0 && a.total >= 0 && <span title={`${a.negativos} depósitos en negativo`} style={{ color: "var(--rust)" }}> *</span>}</td>
                     </tr>
-                    {ab && <DetalleArticulo art={a} filas={filasPorArt.get(a.artKey) || []} colSpan={nCols} />}
+                    {ab && <DetalleArticulo art={a} filas={filasPorArt.get(a.artKey) || []} colSpan={nCols} filtroMov={filtroMovActivo && !(tipoMov === "Todos" && matchArt(a)) ? matchMov : null} />}
                   </React.Fragment>
                 );
               })}
               {articulos.length === 0 && <tr><td colSpan={nCols} className="agri-td" style={{ textAlign: "center", padding: 30, color: "var(--ink-soft)" }}>Ningún artículo con stock para los filtros aplicados.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+
+  // =========================================================================
+  // Modo Recepción y uso
+  // =========================================================================
+  const toggleRec = (k) => setAbiertosRec((p) => ({ ...p, [k]: !p[k] }));
+  const vistaRecepcion = (
+    <>
+      <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 12, marginBottom: 20 }}>
+        <Kpi label="Recepciones" valor={fmtNum(kpisRecep.recepciones)} sub={`${fmtNum(kpisRecep.articulos)} artículos`} />
+        <Kpi label="Proveedores" valor={fmtNum(kpisRecep.proveedores)} />
+        <Kpi label="Recepciones sin usar" valor={fmtNum(kpisRecep.sinUsar)} sub="todavía en el depósito" />
+        <Kpi label="Usos sin recepción" valor={fmtNum(kpisRecep.sinRecepcion)} color={kpisRecep.sinRecepcion ? "var(--rust)" : undefined}
+          sub={kpisRecep.sinRecepcion ? "salidas sin una entrada que las cubra" : undefined} />
+      </div>
+      <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
+        <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line)" }}>
+          <Titulo derecha={<span>{fmtNum(recepciones.length)} artículos · {desde ? `desde ${fmtFecha(desde)} ` : ""}hasta {fmtFecha(fechaRef)} · tocá un artículo para ver qué se recibió y dónde se usó</span>}>
+            Recepción y uso
+          </Titulo>
+        </div>
+        <div style={{ overflowX: "auto", maxHeight: 640, overflowY: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 640 }}>
+            <thead>
+              <tr>
+                <th className="agri-th" style={{ ...thS, width: 22 }} />
+                {["Artículo", "Recepciones", "Recibido", "Usado", "Queda"].map((h, i) => (
+                  <th key={h} className="agri-th" style={{ ...thS, textAlign: i === 0 ? "left" : "right" }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {recepciones.map((a, i) => {
+                const ab = !!abiertosRec[a.artKey];
+                return (
+                  <React.Fragment key={a.artKey}>
+                    {(i === 0 || recepciones[i - 1].familia !== a.familia) && (
+                      <tr style={{ background: "rgba(75,107,58,0.10)" }}>
+                        <td colSpan={6} className="agri-td" style={{ fontSize: 11, fontWeight: 700, padding: "6px 10px", textTransform: "uppercase", letterSpacing: "0.02em" }}>{a.familia}</td>
+                      </tr>
+                    )}
+                    <tr className="agri-tr" onClick={() => toggleRec(a.artKey)} style={{ cursor: "pointer", background: ab ? "rgba(184,132,46,0.12)" : undefined }}>
+                      <td className="agri-td" style={{ color: "var(--ink-soft)", padding: "8px 4px 8px 10px" }}>{ab ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
+                      <td className="agri-td" style={{ fontSize: 12 }}>{a.art} <span style={{ color: "var(--ink-soft)", fontSize: 11 }}>{a.un}</span>
+                        {a.nSin > 0 && <span style={{ color: "var(--rust)", fontSize: 11 }}> · {a.nSin} sin recepción</span>}
+                      </td>
+                      <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtNum(a.nLotes)}</td>
+                      <td className="agri-td" style={{ ...tdR, fontSize: 12, color: "var(--green)" }}>{fmtQ(a.recibido)}</td>
+                      <td className="agri-td" style={{ ...tdR, fontSize: 12, color: "var(--rust)" }}>{fmtQ(a.usado)}</td>
+                      <td className="agri-td" style={{ ...tdR, fontWeight: 700 }}>{fmtCant(a.recibido - a.usado, a.un)}</td>
+                    </tr>
+                    {ab && <DetalleRecepcion art={a} colSpan={6} />}
+                  </React.Fragment>
+                );
+              })}
+              {recepciones.length === 0 && <tr><td colSpan={6} className="agri-td" style={{ textAlign: "center", padding: 30, color: "var(--ink-soft)" }}>Ninguna recepción para los filtros aplicados.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -601,7 +840,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const modoMovil = useModoMovil();
   const pdfMovil = usePdfMovil(exportarPDF);
   const [filtrosMovil, setFiltrosMovil] = useState(false);
-  const nFiltrosMovil = [deposito, familia, admin].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0) + (hasta ? 1 : 0);
+  const nFiltrosMovil = [deposito, familia, admin, tipoMov].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0) + (desde && vista === "recepcion" ? 1 : 0) + (hasta ? 1 : 0);
   const familiasMovil = useMemo(() => {
     const m = new Map();
     articulos.forEach((a) => { if (!m.has(a.familia)) m.set(a.familia, []); m.get(a.familia).push(a); });
@@ -610,10 +849,10 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const vistaMovil = (
     <div className="mv">
       <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF_STOCK)} onPdf={pdfMovil.pedir}
-        nota={`stock al ${fmtFecha(fechaRef)}`}
+        nota={vista === "recepcion" ? `hasta ${fmtFecha(fechaRef)}` : `stock al ${fmtFecha(fechaRef)}`}
         filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
       <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
-        onLimpiar={() => { setDeposito("Todos"); setFamilia("Todos"); setAdmin("Todos"); setBuscar(""); setHasta(""); }}>
+        onLimpiar={() => { setDeposito("Todos"); setFamilia("Todos"); setAdmin("Todos"); setBuscar(""); setTipoMov("Todos"); setDesde(""); setHasta(""); }}>
         <MCampoFiltro label="Depósito">
           <select className="agri-select" value={deposito} onChange={(e) => setDeposito(e.target.value)}>
             <option value="Todos">Todos los depósitos</option>
@@ -626,12 +865,36 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
             {familias.map((f) => <option key={f} value={f}>{f}</option>)}
           </select>
         </MCampoFiltro>
-        <MCampoFiltro label="Stock al"><input className="agri-input" type="date" value={hasta} min={fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
+        <MCampoFiltro label={vista === "recepcion" ? "Recepción" : "Movimiento"}>
+          <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}>
+            <option value="Todos">{vista === "recepcion" ? "Todas las recepciones" : "Todos los movimientos"}</option>
+            {tiposMov.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </MCampoFiltro>
+        {vista === "recepcion" && <MCampoFiltro label="Desde"><input className="agri-input" type="date" value={desde} min={fechaMin} max={hasta || fechaMax} onChange={(e) => setDesde(e.target.value)} /></MCampoFiltro>}
+        <MCampoFiltro label={vista === "recepcion" ? "Hasta" : "Stock al"}><input className="agri-input" type="date" value={hasta} min={fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
         <MCampoFiltro label="Buscar" ancho>
-          <input className="agri-input" placeholder="Artículo, familia…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+          <input className="agri-input" placeholder="Artículo, comprobante, concepto…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
         </MCampoFiltro>
       </MPanelFiltros>
+      <MSegmento opciones={[["existencias", "Existencias"], ["recepcion", "Recepción y uso"]]} valor={vista} onChange={setVista} />
       {tipos.length > 1 && <MChips valor={tipo} onChange={setTipo} opciones={[["Todos", "Todos"], ...tipos.map((t) => [t, t])]} />}
+      {vista === "recepcion" ? (<>
+        <MKpis>
+          <MKpi label="Recepciones" valor={fmtNum(kpisRecep.recepciones)} sub={`${fmtNum(kpisRecep.articulos)} artículos`} />
+          <MKpi label="Usos sin recepción" valor={fmtNum(kpisRecep.sinRecepcion)} />
+        </MKpis>
+        <MTarjeta titulo="Recepción y uso" sub="Tocá un artículo para ver cada recepción y dónde se usó.">
+          <MLista limite={20} textoMas="Ver todos los artículos" vacio="Sin recepciones" items={recepciones.map((a) => ({
+            key: a.artKey, titulo: a.art, sub: `${a.nLotes} ${a.nLotes === 1 ? "recepción" : "recepciones"} · usado ${fmtQ(a.usado)}`,
+            valor: fmtCant(a.recibido, a.un),
+            contenido: () => <MFilas filas={a.deps.flatMap((d) => d.lotes.map((l) => [
+              `${fmtFecha(l.fecha)} · ${d.dep}`, `${fmtQ(l.usado)} / ${fmtQ(l.cant)}`,
+              [compTxt(l.fila), origenTxt(l.fila)].filter(Boolean).join(" · ") + (l.usos.length ? ` → ${l.usos.map((u) => `${destinoTxt(u.fila)} ${fmtQ(u.cant)}`).join(" · ")}` : " → sin usar"),
+            ]))} />,
+          }))} />
+        </MTarjeta>
+      </>) : (<>
       <MKpis>
         <MKpi label="Artículos con stock" valor={fmtNum(kpisExist.articulos)} sub={`${fmtNum(kpisExist.depositos)} depósitos`} />
         <MKpi label="Saldos negativos" valor={fmtNum(kpisExist.negativos)} />
@@ -649,6 +912,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
           ),
         }))} />
       </MTarjeta>
+      </>)}
       <MVerCompleto detalle="Movimientos que forman el stock de cada depósito, detalle de movimientos y control de datos." />
     </div>
   );
@@ -688,12 +952,20 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                 <button className="agri-chip" data-active={tipo === "Todos"} onClick={() => setTipo("Todos")}>Todos los tipos</button>
                 {tipos.map((t) => <button key={t} className="agri-chip" data-active={tipo === t} onClick={() => setTipo(t)}>{t}</button>)}
               </div>
+              <div style={{ display: "inline-flex", border: "1px solid var(--ink)", borderRadius: 6, overflow: "hidden" }}>
+                {[["existencias", "Existencias"], ["recepcion", "Recepción y uso"]].map(([k, l]) => (
+                  <button key={k} onClick={() => setVista(k)}
+                    style={{ border: "none", padding: "6px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", font: "inherit", background: vista === k ? "var(--ink)" : "transparent", color: vista === k ? "var(--paper)" : "var(--ink)" }}>
+                    {l}
+                  </button>
+                ))}
+              </div>
                           </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
               <div style={{ position: "relative", flex: "1 1 220px" }}>
                 <Search size={14} style={{ position: "absolute", left: 9, top: 10, color: "var(--ink-soft)" }} />
                 <input className="agri-input" style={{ width: "100%", paddingLeft: 30 }} value={buscar} onChange={(e) => setBuscar(e.target.value)}
-                  placeholder="Buscar artículo o familia…" />
+                  placeholder="Buscar artículo, comprobante, concepto, proveedor, OTA…" />
               </div>
               {admins.length > 1 && (
                 <select className="agri-select" value={admin} onChange={(e) => setAdmin(e.target.value)}>
@@ -709,9 +981,19 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                 <option value="Todos">Todas las familias</option>
                 {familias.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
+              <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}
+                title={vista === "recepcion" ? "Tipo de recepción" : "Muestra los artículos y movimientos de ese tipo; los saldos siguen completos"}>
+                <option value="Todos">{vista === "recepcion" ? "Todas las recepciones" : "Todos los movimientos"}</option>
+                {tiposMov.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+              {vista === "recepcion" && (
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }} title="Recepciones desde esa fecha">Desde
+                  <input className="agri-input" type="date" value={desde} min={fechaMin} max={hasta || fechaMax} onChange={(e) => setDesde(e.target.value)} />
+                </label>
+              )}
               <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }}
-                title="Stock a esa fecha. Vacío = hasta el último movimiento.">
-                Stock al
+                title={vista === "recepcion" ? "Recepciones y usos hasta esa fecha" : "Stock a esa fecha. Vacío = hasta el último movimiento."}>
+                {vista === "recepcion" ? "Hasta" : "Stock al"}
                 <input className="agri-input" type="date" value={hasta} min={fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} />
               </label>
               {hayFiltros && <button className="agri-btn agri-btn-outline" onClick={resetFiltros}>✕ Limpiar</button>}
@@ -719,7 +1001,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
           </div>
 
           {tarjetaAvisos}
-          {vistaExistencias}
+          {vista === "recepcion" ? vistaRecepcion : vistaExistencias}
           {tablaDetalle}
         </>
       )}
