@@ -305,3 +305,49 @@ export const fmtUnidades = (m, vacio = "—") => {
   const partes = Array.from(m.entries()).filter(([, v]) => Math.abs(v) > 0.005).sort((a, b) => a[0].localeCompare(b[0])).map(([u, v]) => fmtCant(v, u));
   return partes.length ? partes.join(" · ") : vacio;
 };
+
+const diasEntre = (a, b) => (a && b ? Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000) : null);
+
+/**
+ * Recepción y uso: por artículo y depósito, cada entrada (apertura, compra, traslado recibido,
+ * ajuste positivo) es una "recepción", y cada salida (consumo, gasto, traslado enviado, ajuste
+ * negativo) se asigna a las recepciones en orden de llegada (FIFO). Así se ve qué se recibió y
+ * dónde se usó. Lo que sale sin una recepción previa queda en "sinRecepcion". El cierre no cuenta.
+ * @returns [{ key, dep, art, un, artKey, tipo, familia, lotes:[{ fila, fecha, cant, usado, usos:[{ fila, cant, dias }] }], sinRecepcion:[{ fila, cant }] }]
+ */
+export function recepcionYUso(rows) {
+  const m = new Map();
+  kardex(rows.filter((r) => r.clase !== "cierre")).forEach((r) => {
+    const key = `${r["Deposito"]}||${r.artKey}`;
+    if (!m.has(key)) m.set(key, { key, dep: r["Deposito"], art: r["Articulo"], un: r["Un."], artKey: r.artKey, tipo: r["Tipo"], familia: r.familia, lotes: [], sinRecepcion: [] });
+    const g = m.get(key);
+    if (r.cant > 0) { g.lotes.push({ fila: r, fecha: r["Fecha"], cant: r.cant, usado: 0, usos: [] }); return; }
+    let q = -r.cant;
+    for (const l of g.lotes) {
+      if (q <= 1e-6) break;
+      const libre = l.cant - l.usado;
+      if (libre <= 1e-6) continue;
+      const toma = Math.min(libre, q);
+      l.usado += toma; q -= toma;
+      l.usos.push({ fila: r, cant: toma, dias: diasEntre(l.fecha, r["Fecha"]) });
+    }
+    if (q > 1e-6) g.sinRecepcion.push({ fila: r, cant: q });
+  });
+  // Lo usado antes de que llegue la recepción (p. ej. un remito cargado tarde) se asigna a la
+  // recepción siguiente que tenga saldo libre: queda con días negativos ("recibido después").
+  m.forEach((g) => {
+    g.sinRecepcion = g.sinRecepcion.filter((s) => {
+      for (const l of g.lotes) {
+        if (s.cant <= 1e-6) break;
+        const libre = l.cant - l.usado;
+        if (libre <= 1e-6 || (l.fecha || "") < (s.fila["Fecha"] || "")) continue;
+        const toma = Math.min(libre, s.cant);
+        l.usado += toma; s.cant -= toma;
+        l.usos.push({ fila: s.fila, cant: toma, dias: diasEntre(l.fecha, s.fila["Fecha"]) });
+      }
+      return s.cant > 1e-6;
+    });
+    g.lotes.forEach((l) => l.usos.sort((a, b) => (a.fila["Fecha"] || "").localeCompare(b.fila["Fecha"] || "") || a.fila._i - b.fila._i));
+  });
+  return Array.from(m.values());
+}
