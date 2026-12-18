@@ -63,6 +63,22 @@ const tdSm = { padding: "4px 7px", fontSize: 11 };
 const compTxt = (r) => [r["Comp."], [r["Suc"], r["Numero"]].filter(Boolean).join("-")].filter(Boolean).join(" ");
 const COLS_DET = 7;
 
+// Movimientos de un depósito agrupados por tipo de movimiento, en el orden de la composición
+// (apertura, ingresos, traslados, consumos, gastos, ajustes; el cierre al final)
+const ORDEN_CLASE = [...CLASES_SALDO, "cierre"];
+const agruparPorTipo = (movs) => {
+  const m = new Map();
+  movs.forEach((r) => {
+    const t = r["Tipo mov."] || etiquetaClase(r);
+    if (!m.has(t)) m.set(t, { tipo: t, orden: ORDEN_CLASE.indexOf(r.clase), filas: [], ingreso: 0, egreso: 0 });
+    const g = m.get(t);
+    g.filas.push(r);
+    g.orden = Math.min(g.orden, ORDEN_CLASE.indexOf(r.clase));
+    if (r.cant > 0) g.ingreso += r.cant; else g.egreso += -r.cant;
+  });
+  return Array.from(m.values()).sort((a, b) => a.orden - b.orden || a.tipo.localeCompare(b.tipo));
+};
+
 function DetalleArticulo({ art, filas, colSpan, filtroMov }) {
   const [cerrados, setCerrados] = useState({});
   // Kardex por depósito, en orden de fecha, con el saldo acumulado (el cierre se muestra pero no suma)
@@ -96,7 +112,7 @@ function DetalleArticulo({ art, filas, colSpan, filtroMov }) {
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 780 }}>
               <thead>
                 <tr>
-                  {["Fecha", "Tipo / Comprobante", "Concepto / OTA", "Persona", "Ingreso", "Egreso", "Saldo"].map((h, i) => (
+                  {["Tipo de movimiento / Fecha", "Comprobante", "Concepto / OTA", "Persona", "Ingreso", "Egreso", "Saldo / Neto"].map((h, i) => (
                     <th key={h} className="agri-th" style={{ ...thS, zIndex: 1, fontSize: 9, padding: "5px 7px", textAlign: i >= 4 ? "right" : "left" }}>{h}</th>
                   ))}
                 </tr>
@@ -120,26 +136,43 @@ function DetalleArticulo({ art, filas, colSpan, filtroMov }) {
                         </td>
                         <td className="agri-td" style={{ ...tdSm, ...tdR, fontSize: 12, fontWeight: 700, color: colorCant(e.saldo) }}>{fmtCant(e.saldo, art.un)}</td>
                       </tr>
-                      {ab && movs.map((r) => (
-                        <tr key={r._i} className="agri-tr" style={{ opacity: r.clase === "cierre" ? 0.6 : 1 }}>
-                          <td className="agri-td" style={{ ...tdSm, paddingLeft: 26, whiteSpace: "nowrap" }}>{r["Fecha"] ? fmtFecha(r["Fecha"]) : "—"}</td>
-                          <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
-                            <div>{r["Tipo mov."] || etiquetaClase(r)}{r.clase === "cierre" ? " (no suma)" : ""}</div>
-                            <div style={{ fontSize: 9, color: "var(--ink-soft)", whiteSpace: "nowrap" }}>
-                              {compTxt(r)}
-                              {r["Dep.Contra"] && <span style={{ color: "var(--gold)" }}> · {r.cant > 0 ? "desde" : "hacia"} {r["Dep.Contra"]}</span>}
-                            </div>
-                          </td>
-                          <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
-                            {r["Concepto"]}
-                            {r["Descrip. OTA"] && <div style={{ fontSize: 9, color: "var(--gold)" }}>{r["Descrip. OTA"]}</div>}
-                          </td>
-                          <td className="agri-td" style={{ ...tdSm, fontSize: 10, color: "var(--ink-soft)" }}>{r["Persona"]}</td>
-                          <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--green)", fontWeight: 600 }}>{r.cant > 0 ? fmtQ(r.cant) : ""}</td>
-                          <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--rust)", fontWeight: 600 }}>{r.cant < 0 ? fmtQ(-r.cant) : ""}</td>
-                          <td className="agri-td" style={{ ...tdSm, ...tdR, color: colorCant(r.saldoArt) }}>{fmtQ(r.saldoArt)}</td>
-                        </tr>
-                      ))}
+                      {ab && agruparPorTipo(movs).map((g) => {
+                        const kg = `${e.dep}|${g.tipo}`;
+                        const abG = !cerrados[kg];
+                        const esCierre = g.filas[0].clase === "cierre";
+                        return (
+                          <React.Fragment key={kg}>
+                            <tr onClick={() => toggle(kg)} style={{ cursor: "pointer", background: "rgba(184,132,46,0.07)", opacity: esCierre ? 0.6 : 1 }}>
+                              <td className="agri-td" colSpan={4} style={{ ...tdSm, paddingLeft: 22, fontSize: 11 }}>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 600 }}>
+                                  {abG ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{g.tipo}{esCierre ? " (no suma)" : ""}
+                                </span>
+                                <span style={{ fontSize: 10, color: "var(--ink-soft)", marginLeft: 8 }}>{fmtNum(g.filas.length)} {g.filas.length === 1 ? "movimiento" : "movimientos"}</span>
+                              </td>
+                              <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--green)", fontWeight: 700 }}>{g.ingreso > 0.005 ? fmtQ(g.ingreso) : ""}</td>
+                              <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--rust)", fontWeight: 700 }}>{g.egreso > 0.005 ? fmtQ(g.egreso) : ""}</td>
+                              <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700, color: colorCant(g.ingreso - g.egreso) }}>{fmtSigno(g.ingreso - g.egreso)}</td>
+                            </tr>
+                            {abG && g.filas.map((r) => (
+                              <tr key={r._i} className="agri-tr" style={{ opacity: esCierre ? 0.6 : 1 }}>
+                                <td className="agri-td" style={{ ...tdSm, paddingLeft: 40, whiteSpace: "nowrap" }}>{r["Fecha"] ? fmtFecha(r["Fecha"]) : "—"}</td>
+                                <td className="agri-td" style={{ ...tdSm, fontSize: 10, whiteSpace: "nowrap" }}>
+                                  {compTxt(r)}
+                                  {r["Dep.Contra"] && <div style={{ fontSize: 9, color: "var(--gold)" }}>{r.cant > 0 ? "desde" : "hacia"} {r["Dep.Contra"]}</div>}
+                                </td>
+                                <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>
+                                  {r["Concepto"]}
+                                  {r["Descrip. OTA"] && <div style={{ fontSize: 9, color: "var(--gold)" }}>{r["Descrip. OTA"]}</div>}
+                                </td>
+                                <td className="agri-td" style={{ ...tdSm, fontSize: 10, color: "var(--ink-soft)" }}>{r["Persona"]}</td>
+                                <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--green)" }}>{r.cant > 0 ? fmtQ(r.cant) : ""}</td>
+                                <td className="agri-td" style={{ ...tdSm, ...tdR, color: "var(--rust)" }}>{r.cant < 0 ? fmtQ(-r.cant) : ""}</td>
+                                <td className="agri-td" style={tdSm} />
+                              </tr>
+                            ))}
+                          </React.Fragment>
+                        );
+                      })}
                     </React.Fragment>
                   );
                 })}
@@ -526,11 +559,15 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
               sangria(e.dep, 12), "", CLASES_SALDO.filter((c) => Math.abs(e.comp[c] || 0) > 0.005).map((c) => `${CLASES[c].label} ${fmtSigno(e.comp[c])}`).join(" · "),
               { content: fmtQ(e.saldo), styles: rojo(e.saldo) }, fmtFecha(e.ultIngreso) || "-", fmtFecha(e.ultEgreso) || "-",
             ]);
-            movs.filter((r) => r["Deposito"] === e.dep).forEach((r) => out.push([
-              { ...sangria(`${fmtFecha(r["Fecha"])} ${r["Tipo mov."] || etiquetaClase(r)}${r.clase === "cierre" ? " (no suma)" : ""}`, 18), styles: { ...sangria("", 18).styles, fontSize: 6.5, textColor: [107, 94, 79] } },
-              "", { content: [compTxt(r), r["Concepto"] || r["Persona"], r["Descrip. OTA"]].filter(Boolean).join(" · "), styles: { fontSize: 6.5, textColor: [107, 94, 79] } },
-              { content: fmtSigno(r.cant), styles: { fontSize: 6.5 } }, "", { content: `saldo ${fmtQ(r.saldoArt)}`, styles: { fontSize: 6.5, textColor: [107, 94, 79] } },
-            ]));
+            agruparPorTipo(movs.filter((r) => r["Deposito"] === e.dep)).forEach((g) => {
+              out.push([{ ...sangria(`${g.tipo}${g.filas[0].clase === "cierre" ? " (no suma)" : ""} · ${g.filas.length} mov.`, 16), styles: { ...sangria("", 16).styles, fontSize: 7, fontStyle: "bold" } },
+                "", "", { content: fmtSigno(g.ingreso - g.egreso), styles: { fontSize: 7, fontStyle: "bold" } }, "", ""]);
+              g.filas.forEach((r) => out.push([
+                { ...sangria(fmtFecha(r["Fecha"]), 22), styles: { ...sangria("", 22).styles, fontSize: 6.5, textColor: [107, 94, 79] } },
+                "", { content: [compTxt(r), r["Concepto"] || r["Persona"], r["Descrip. OTA"]].filter(Boolean).join(" · "), styles: { fontSize: 6.5, textColor: [107, 94, 79] } },
+                { content: fmtSigno(r.cant), styles: { fontSize: 6.5 } }, "", "",
+              ]));
+            });
           });
         });
         return out;
