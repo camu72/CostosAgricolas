@@ -10,7 +10,7 @@ import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } fr
 import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MSegmento, MChips, MKpis, MKpi, MTarjeta, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
 import {
   NODO_STOCK, COLS_STOCK, REQUERIDAS_STOCK, alinearColumnas, prepararFilas, calcularExistencias, existenciasPorArticulo,
-  kardex, recepcionYUso, controlDatos, CLASES, CLASES_SALDO, etiquetaClase,
+  kardex, recepcionYUso, resumenPeriodo, controlDatos, CLASES, CLASES_SALDO, CLASES_PERIODO, etiquetaClase,
   fmtNum, fmtQ, fmtCant, fmtFecha,
 } from "./stockCalculos.js";
 
@@ -24,6 +24,8 @@ import {
 const STORAGE_KEY = "stock-gorrion-v2";
 const MAX_COLS_DEPOSITO = 6;   // con más depósitos, la tabla no lleva una columna por depósito: el reparto va en el desplegable
 const PAGE_SIZE = 30;
+const VISTAS = [["existencias", "Existencias"], ["periodo", "Período"], ["recepcion", "Recepción y uso"]];
+const NOMBRE_VISTA = Object.fromEntries(VISTAS);
 
 const MODOS_PDF_STOCK = [
   ...MODOS_PDF.filter((m) => m.key !== "completo").map((m) => (m.key === "resumen" ? { ...m, desc: "Filtros e indicadores" } : m)),
@@ -229,6 +231,39 @@ const origenTxt = (r) => (r.clase === "traslado" ? `Traslado desde ${r["Dep.Cont
 const destinoTxt = (r) => (r.clase === "traslado" ? `Traslado hacia ${r["Dep.Contra"] || "otro depósito"}` : r["Concepto"] || r["Persona"] || etiquetaClase(r));
 const diasTxt = (d) => (d === null || d === undefined ? "" : d === 0 ? "mismo día" : d > 0 ? `a ${fmtNum(d)} ${d === 1 ? "día" : "días"}` : `${fmtNum(-d)} ${d === -1 ? "día" : "días"} antes`);
 
+// Desplegable de un artículo en el celular: cada depósito con su saldo y sus movimientos,
+// agrupados por tipo o en orden cronológico (mismo selector que en la vista completa).
+function MovilDetalleArticulo({ art, filas, filtroMov, orden, onOrden }) {
+  const todos = useMemo(() => kardex(filas), [filas]);
+  const movs = filtroMov ? todos.filter(filtroMov) : todos;
+  const gris = { color: "var(--ink-soft)", fontWeight: 400 };
+  const linea = (r) => [compTxt(r), r["Dep.Contra"] && `${r.cant > 0 ? "desde" : "hacia"} ${r["Dep.Contra"]}`, r["Concepto"] || r["Persona"], r["Descrip. OTA"]].filter(Boolean).join(" · ");
+  return (
+    <div>
+      <MSegmento chico opciones={[["tipo", "Según tipo"], ["fecha", "Cronológico"]]} valor={orden} onChange={onOrden} />
+      {art.deps.map((e) => {
+        const dm = movs.filter((r) => r["Deposito"] === e.dep);
+        const filasM = orden === "fecha"
+          ? dm.map((r) => [`${fmtFecha(r["Fecha"])} · ${r["Tipo mov."] || etiquetaClase(r)}${r.clase === "cierre" ? " (no suma)" : ""}`,
+            <span style={{ color: r.cant < 0 ? "var(--rust)" : "var(--green)" }}>{fmtSigno(r.cant)}</span>,
+            `${linea(r)}${linea(r) ? " · " : ""}saldo ${fmtQ(r.saldoArt)}`])
+          : agruparPorTipo(dm).flatMap((g) => [
+            [<strong>{g.tipo}{g.filas[0].clase === "cierre" ? " (no suma)" : ""} <span style={gris}>· {g.filas.length} mov.</span></strong>, fmtSigno(g.ingreso - g.egreso)],
+            ...g.filas.map((r) => [<span style={{ paddingLeft: 10, display: "inline-block" }}>{fmtFecha(r["Fecha"])}</span>,
+              <span style={{ ...gris, color: r.cant < 0 ? "var(--rust)" : "var(--green)" }}>{fmtSigno(r.cant)}</span>, linea(r)]),
+          ]);
+        return (
+          <div key={e.dep} style={{ marginTop: 10 }}>
+            <MFilas filas={[[<strong>{e.dep}</strong>, <span style={{ color: colorCant(e.saldo) }}>{fmtCant(e.saldo, art.un)}</span>,
+              CLASES_SALDO.filter((c) => Math.abs(e.comp[c] || 0) > 0.005).map((c) => `${CLASES[c].label} ${fmtSigno(e.comp[c])}`).join(" · ")]]} />
+            {filasM.length > 0 ? <MFilas filas={filasM} /> : <div className="mv-item-sub">Sin movimientos para los filtros</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function DetalleRecepcion({ art, colSpan }) {
   const [cerrados, setCerrados] = useState({});
   const toggle = (k) => setCerrados((p) => ({ ...p, [k]: !p[k] }));
@@ -253,8 +288,10 @@ function DetalleRecepcion({ art, colSpan }) {
                         <span style={{ fontWeight: 400, fontSize: 10, color: "var(--ink-soft)", marginLeft: 8 }}>{fmtNum(d.lotes.length)} {d.lotes.length === 1 ? "recepción" : "recepciones"}</span>
                       </td>
                       <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.recibido)}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.usado)}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.recibido - d.usado)}</td>
+                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.usado)}
+                        {d.sinCant > 0.005 && <div style={{ fontSize: 9, fontWeight: 400, color: "var(--rust)" }}>{fmtQ(d.sinCant)} sin recepción</div>}
+                      </td>
+                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700, color: colorCant(d.recibido - d.usado) }}>{fmtQ(d.recibido - d.usado)}</td>
                     </tr>
                     {d.lotes.map((l) => {
                       const k = `${d.dep}|${l.fila._i}`;
@@ -346,13 +383,14 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const [deposito, setDeposito] = useState("Todos");
   const [familia, setFamilia] = useState("Todos");
   const [buscar, setBuscar] = useState("");
-  const [vista, setVista] = useState("existencias");   // existencias | recepcion
+  const [vista, setVista] = useState("existencias");   // existencias | periodo | recepcion
   const [tipoMov, setTipoMov] = useState("Todos");
   const [desde, setDesde] = useState("");
   const [soloStock, setSoloStock] = useState(true);
   const [hasta, setHasta] = useState("");
   const [abiertos, setAbiertos] = useState({});
   const [abiertosRec, setAbiertosRec] = useState({});
+  const [abiertosPer, setAbiertosPer] = useState({});
   const [ordenDetalle, setOrdenDetalle] = useState("tipo");   // tipo | fecha (desplegable de cada artículo)
   const [avisosAbiertos, setAvisosAbiertos] = useState(false);
   // Detalle de movimientos
@@ -426,6 +464,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const depositos = useMemo(() => lista("Deposito"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
   const tiposMov = useMemo(() => lista("Tipo mov.", rows.filter((r) => vista === "existencias" || r.cant > 0)), [rows, vista]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (tipoMov !== "Todos" && !tiposMov.includes(tipoMov)) setTipoMov("Todos"); }, [tiposMov]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (vista === "periodo") setTipoMov("Todos"); }, [vista]);   // el período no filtra por tipo de movimiento
   const familias = useMemo(() => lista("familia", rows.filter((r) => tipo === "Todos" || r["Tipo"] === tipo)), [rows, tipo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (familia !== "Todos" && !familias.includes(familia)) setFamilia("Todos"); }, [familias]); // eslint-disable-line react-hooks/exhaustive-deps
   const fechaMax = useMemo(() => rows.reduce((mx, r) => (r["Fecha"] > mx ? r["Fecha"] : mx), ""), [rows]);
@@ -476,7 +515,35 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const toggleArt = (k) => setAbiertos((p) => ({ ...p, [k]: !p[k] }));
 
   // ---------- Detalle de movimientos (todas las filas filtradas, con apertura y cierre) ----------
-  const filasDetalle = useMemo(() => filasHasta.filter((r) => (vista !== "recepcion" || !desde || !r["Fecha"] || r["Fecha"] >= desde) && matchMov(r)), [filasHasta, buscarQ, tipoMov, desde, vista]); // eslint-disable-line react-hooks/exhaustive-deps
+  const conDesde = vista === "recepcion" || vista === "periodo";
+  const filasDetalle = useMemo(() => filasHasta.filter((r) => (!conDesde || !desde || !r["Fecha"] || r["Fecha"] >= desde) && matchMov(r)), [filasHasta, buscarQ, tipoMov, desde, conDesde]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------- Resumen por período ----------
+  // Por artículo y depósito: saldo al inicio del período, movimientos del período por clase y saldo final.
+  const periodo = useMemo(() => {
+    if (vista !== "periodo") return { articulos: [], clases: [], nMovs: 0, depositos: 0 };
+    const desdeEf = desde && desde > (fechaMin || "") ? desde : "";
+    const filasPer = (r) => (!desdeEf || (r["Fecha"] || "") >= desdeEf) && (!hasta || (r["Fecha"] || "") <= hasta) && r.clase !== "inicial" && r.clase !== "cierre";
+    const m = new Map();
+    resumenPeriodo(filasBase, { desde: desdeEf, hasta }).forEach((e) => {
+      if (Math.abs(e.inicial) < 0.005 && Math.abs(e.final) < 0.005 && !e.movs) return;
+      if (!m.has(e.artKey)) m.set(e.artKey, { artKey: e.artKey, art: e.art, un: e.un, tipo: e.tipo, familia: e.familia, inicial: 0, comp: {}, final: 0, movs: 0, deps: [] });
+      const a = m.get(e.artKey);
+      a.deps.push(e); a.inicial += e.inicial; a.final += e.final; a.movs += e.movs;
+      Object.entries(e.comp).forEach(([c, v]) => { a.comp[c] = (a.comp[c] || 0) + v; });
+    });
+    const articulos = Array.from(m.values())
+      .filter((a) => !buscarQ || matchArt(a) || (filasPorArt.get(a.artKey) || []).some((r) => filasPer(r) && matchTexto(r)))
+      .map((a) => ({ ...a, deps: a.deps.sort((x, y) => x.dep.localeCompare(y.dep)) }))
+      .sort((a, b) => a.familia.localeCompare(b.familia) || a.art.localeCompare(b.art));
+    const clases = CLASES_PERIODO.filter((c) => articulos.some((a) => a.deps.some((e) => Math.abs(e.comp[c] || 0) > 0.005)));
+    return {
+      articulos, clases, desdeEf,
+      nMovs: articulos.reduce((t, a) => t + a.movs, 0),
+      depositos: new Set(articulos.flatMap((a) => a.deps.filter((e) => e.movs > 0).map((e) => e.dep))).size,
+    };
+  }, [vista, filasBase, filasPorArt, desde, hasta, fechaMin, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
+  const periodoTxt = `${periodo.desdeEf ? fmtFecha(periodo.desdeEf) : "inicio"} al ${fmtFecha(fechaRef)}`;
 
   // ---------- Recepción y uso ----------
   // La asignación se hace con todos los movimientos hasta la fecha; los filtros eligen qué recepciones se ven.
@@ -490,11 +557,14 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         && (artTxt || matchTexto(l.fila) || l.usos.some((u) => matchTexto(u.fila))));
       const sinRecepcion = tipoMov === "Todos" ? g.sinRecepcion.filter((s) => (!desde || (s.fila["Fecha"] || "") >= desde) && (artTxt || matchTexto(s.fila))) : [];
       if (!lotes.length && !sinRecepcion.length) return;
-      if (!m.has(g.artKey)) m.set(g.artKey, { artKey: g.artKey, art: g.art, un: g.un, familia: g.familia, deps: [], recibido: 0, usado: 0, nLotes: 0, nSin: 0 });
+      if (!m.has(g.artKey)) m.set(g.artKey, { artKey: g.artKey, art: g.art, un: g.un, familia: g.familia, deps: [], recibido: 0, usado: 0, sinCant: 0, nLotes: 0, nSin: 0 });
       const a = m.get(g.artKey);
-      const recibido = lotes.reduce((t, l) => t + l.cant, 0), usado = lotes.reduce((t, l) => t + l.usado, 0);
-      a.deps.push({ dep: g.dep, lotes, sinRecepcion, recibido, usado });
-      a.recibido += recibido; a.usado += usado; a.nLotes += lotes.length; a.nSin += sinRecepcion.length;
+      // "Usado" incluye lo que salió sin una recepción que lo cubra, para que "Queda" sea el saldo
+      // de Existencias (pedido del usuario, 22/12/2026)
+      const sinCant = sinRecepcion.reduce((t, x) => t + x.cant, 0);
+      const recibido = lotes.reduce((t, l) => t + l.cant, 0), usado = lotes.reduce((t, l) => t + l.usado, 0) + sinCant;
+      a.deps.push({ dep: g.dep, lotes, sinRecepcion, recibido, usado, sinCant });
+      a.recibido += recibido; a.usado += usado; a.sinCant += sinCant; a.nLotes += lotes.length; a.nSin += sinRecepcion.length;
     });
     return Array.from(m.values()).map((a) => ({ ...a, deps: a.deps.sort((x, y) => x.dep.localeCompare(y.dep)) }))
       .sort((a, b) => a.familia.localeCompare(b.familia) || a.art.localeCompare(b.art));
@@ -542,6 +612,40 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     XLSX.utils.book_append_sheet(wb, ws, "Existencias");
     XLSX.writeFile(wb, `stock_existencias_${fechaRef || new Date().toISOString().slice(0, 10)}.xlsx`);
   }, [articulos, fechaRef]);
+  const r2 = (v) => Math.round((v || 0) * 100) / 100;
+  const libro = (data, hoja, archivo) => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), hoja);
+    XLSX.writeFile(wb, archivo);
+  };
+  const exportarPeriodo = () => {
+    const data = [];
+    periodo.articulos.forEach((a) => a.deps.forEach((e) => data.push({
+      Tipo: a.tipo, Familia: a.familia, Articulo: a.art, "Un.": a.un, Deposito: e.dep,
+      Inicial: r2(e.inicial), ...Object.fromEntries(CLASES_PERIODO.map((c) => [CLASES[c].label, r2(e.comp[c])])),
+      Final: r2(e.final), Movimientos: e.movs,
+    })));
+    libro(data, "Período", `stock_periodo_${periodo.desdeEf || fechaMin}_${fechaRef}.xlsx`);
+  };
+  const exportarRecepcion = () => {
+    const data = [];
+    recepciones.forEach((a) => a.deps.forEach((d) => {
+      const base = { Familia: a.familia, Articulo: a.art, "Un.": a.un, Deposito: d.dep };
+      d.lotes.forEach((l) => {
+        const rec = { ...base, "Fecha recepción": fmtFecha(l.fecha), "Tipo recepción": l.fila["Tipo mov."], "Comprobante recepción": compTxt(l.fila),
+          "Proveedor u origen": origenTxt(l.fila), Recibido: r2(l.cant), "Usado total": r2(l.usado), Queda: r2(l.cant - l.usado) };
+        const usos = l.usos.length ? l.usos : [null];
+        usos.forEach((u) => data.push({ ...rec,
+          "Fecha uso": u ? fmtFecha(u.fila["Fecha"]) : "", "Tipo uso": u ? u.fila["Tipo mov."] : "", "Comprobante uso": u ? compTxt(u.fila) : "",
+          "Dónde se usó": u ? destinoTxt(u.fila) : "", OTA: u ? u.fila["Descrip. OTA"] : "", "Cantidad usada": u ? r2(u.cant) : "", Días: u ? u.dias : "" }));
+      });
+      d.sinRecepcion.forEach((x) => data.push({ ...base, "Fecha recepción": "", "Tipo recepción": "Sin recepción que lo cubra", "Comprobante recepción": "",
+        "Proveedor u origen": "", Recibido: "", "Usado total": "", Queda: "",
+        "Fecha uso": fmtFecha(x.fila["Fecha"]), "Tipo uso": x.fila["Tipo mov."], "Comprobante uso": compTxt(x.fila),
+        "Dónde se usó": destinoTxt(x.fila), OTA: x.fila["Descrip. OTA"], "Cantidad usada": r2(x.cant), Días: "" }));
+    }));
+    libro(data, "Recepción y uso", `stock_recepcion_uso_${fechaRef}.xlsx`);
+  };
   const exportarMovimientos = useCallback(() => {
     const data = sorted.map((r) => {
       const o = {};
@@ -556,14 +660,15 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
 
   // ---------- PDF ----------
   const filtrosTxt = () => {
-    const f = [["Modo", vista === "recepcion" ? "Recepción y uso" : "Existencias"]];
+    const f = [["Modo", NOMBRE_VISTA[vista]]];
     if (tipo !== "Todos") f.push(["Tipo", tipo]);
-    if (tipoMov !== "Todos") f.push([vista === "recepcion" ? "Recepciones" : "Movimientos", tipoMov]);
+    if (tipoMov !== "Todos" && vista !== "periodo") f.push([vista === "recepcion" ? "Recepciones" : "Movimientos", tipoMov]);
     if (admin !== "Todos") f.push(["Admin", admin]);
     if (deposito !== "Todos") f.push(["Depósito", deposito]);
     if (familia !== "Todos") f.push(["Familia", familia]);
     if (buscar.trim()) f.push(["Búsqueda", `"${buscar.trim()}"`]);
     if (vista === "recepcion") f.push(["Período", `${desde ? fmtFecha(desde) : "inicio"} – ${fmtFecha(fechaRef)}`]);
+    else if (vista === "periodo") f.push(["Período", periodoTxt.replace(" al ", " – ")]);
     else { f.push(["Stock al", fmtFecha(fechaRef)]); if (!soloStock) f.push(["Artículos", "también con saldo cero"]); }
     return f;
   };
@@ -608,7 +713,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     };
     const gris = { fontSize: 6.5, textColor: [107, 94, 79] };
     const tRecep = {
-      titulo: "Recepción y uso", nota: "Cada recepción con los usos que se le asignaron en orden de llegada (primero entrado, primero usado). Días = desde la recepción hasta el uso.",
+      titulo: "Recepción y uso", nota: "Cada recepción con los usos que se le asignaron en orden de llegada (primero entrado, primero usado). Días = desde la recepción hasta el uso. Usado incluye lo que salió sin una recepción que lo cubra, así Queda es igual al saldo de Existencias.",
       head: ["Artículo / Depósito / Recepción", "Comprobante", "Proveedor u origen / Dónde se usó", "Recibido", "Usado", "Queda"],
       align: [null, null, null, "right", "right", "right"],
       body: (() => {
@@ -631,15 +736,36 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         return out;
       })(),
     };
+    const tPeriodo = {
+      titulo: "Resumen por período", nota: `Del ${periodoTxt}. Inicial = apertura y movimientos anteriores al período. Consumos, gastos y traslados enviados van en negativo. El cierre no suma.`,
+      head: ["Familia / Artículo / Depósito", "Un.", "Inicial", ...periodo.clases.map((c) => CLASES[c].label), "Final"],
+      align: [null, null, "right", ...periodo.clases.map(() => "right"), "right"],
+      body: (() => {
+        const out = [];
+        let fam = null;
+        const nc = 4 + periodo.clases.length;
+        periodo.articulos.forEach((a) => {
+          if (a.familia !== fam) { fam = a.familia; out.push(filaGrupo(fam, nc)); }
+          const fila = (x, txt, n, extra = {}) => [{ ...sangria(txt, n), styles: { ...sangria("", n).styles, ...extra } }, x === a ? a.un : "",
+            { content: fmtQ(x.inicial), styles: { ...extra, ...rojo(x.inicial) } },
+            ...periodo.clases.map((c) => ({ content: fmtSigno(x.comp[c]), styles: extra })),
+            { content: fmtQ(x.final), styles: { fontStyle: "bold", ...rojo(x.final) } }];
+          out.push(fila(a, a.art, 6, { fontStyle: "bold" }));
+          if (a.deps.length > 1) a.deps.forEach((e) => out.push(fila(e, e.dep, 12, { fontSize: 7, textColor: [107, 94, 79] })));
+          else out[out.length - 1][0].content = `${a.art} · ${a.deps[0].dep}`;
+        });
+        return out;
+      })(),
+    };
     const tAvisos = avisos.length ? [{
       titulo: "Control de datos", head: ["Aviso", "Detalle"], align: [null, null],
       body: avisos.map((a) => [a.titulo, [a.detalle, ...a.items.slice(0, 12), a.items.length > 12 ? `y ${a.items.length - 12} más` : ""].filter(Boolean).join("\n")]),
     }] : [];
     await generarPDF({
-      modo, titulo: vista === "recepcion" ? "Stock de Insumos · Recepción y uso" : "Stock de Insumos", cliente: clienteNombre || slug,
+      modo, titulo: vista === "existencias" ? "Stock de Insumos" : `Stock de Insumos · ${NOMBRE_VISTA[vista]}`, cliente: clienteNombre || slug,
       filtros: filtrosTxt(), root: pdfRootRef.current, archivo: "Stock", encabezado: meta?.encabezado,
       modoLabel: modo === "completo" ? `Completo${opciones.movimientos ? " con movimientos" : ""}` : undefined,
-      tablas: vista === "recepcion" ? [tRecep, ...tAvisos] : [tExist, ...tAvisos],
+      tablas: [vista === "recepcion" ? tRecep : vista === "periodo" ? tPeriodo : tExist, ...tAvisos],
     });
   };
 
@@ -803,7 +929,10 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
       </div>
       <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
         <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line)" }}>
-          <Titulo derecha={<span>{fmtNum(recepciones.length)} artículos · {desde ? `desde ${fmtFecha(desde)} ` : ""}hasta {fmtFecha(fechaRef)} · tocá un artículo para ver qué se recibió y dónde se usó</span>}>
+          <Titulo derecha={<>
+            <span>{fmtNum(recepciones.length)} artículos · {desde ? `desde ${fmtFecha(desde)} ` : ""}hasta {fmtFecha(fechaRef)} · tocá un artículo para ver qué se recibió y dónde se usó</span>
+            <span data-pdf-ignore><button className="agri-btn agri-btn-outline" onClick={exportarRecepcion}><Download size={13} /> Exportar</button></span>
+          </>}>
             Recepción y uso
           </Titulo>
         </div>
@@ -830,18 +959,94 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                     <tr className="agri-tr" onClick={() => toggleRec(a.artKey)} style={{ cursor: "pointer", background: ab ? "rgba(184,132,46,0.12)" : undefined }}>
                       <td className="agri-td" style={{ color: "var(--ink-soft)", padding: "8px 4px 8px 10px" }}>{ab ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
                       <td className="agri-td" style={{ fontSize: 12 }}>{a.art} <span style={{ color: "var(--ink-soft)", fontSize: 11 }}>{a.un}</span>
-                        {a.nSin > 0 && <span style={{ color: "var(--rust)", fontSize: 11 }}> · {a.nSin} sin recepción</span>}
+                        {a.nSin > 0 && <span style={{ color: "var(--rust)", fontSize: 11 }}> · {a.nSin} {a.nSin === 1 ? "uso" : "usos"} sin recepción</span>}
                       </td>
                       <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtNum(a.nLotes)}</td>
                       <td className="agri-td" style={{ ...tdR, fontSize: 12, color: "var(--green)" }}>{fmtQ(a.recibido)}</td>
-                      <td className="agri-td" style={{ ...tdR, fontSize: 12, color: "var(--rust)" }}>{fmtQ(a.usado)}</td>
-                      <td className="agri-td" style={{ ...tdR, fontWeight: 700 }}>{fmtCant(a.recibido - a.usado, a.un)}</td>
+                      <td className="agri-td" style={{ ...tdR, fontSize: 12, color: "var(--rust)" }}>{fmtQ(a.usado)}
+                        {a.sinCant > 0.005 && <div style={{ fontSize: 10, color: "var(--rust)" }}>{fmtQ(a.sinCant)} sin recepción</div>}
+                      </td>
+                      <td className="agri-td" style={{ ...tdR, fontWeight: 700, color: colorCant(a.recibido - a.usado) }}>{fmtCant(a.recibido - a.usado, a.un)}</td>
                     </tr>
                     {ab && <DetalleRecepcion art={a} colSpan={6} />}
                   </React.Fragment>
                 );
               })}
               {recepciones.length === 0 && <tr><td colSpan={6} className="agri-td" style={{ textAlign: "center", padding: 30, color: "var(--ink-soft)" }}>Ninguna recepción para los filtros aplicados.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+
+  // =========================================================================
+  // Modo Período: saldo inicial, movimientos del período y saldo final
+  // =========================================================================
+  const togglePer = (k) => setAbiertosPer((p) => ({ ...p, [k]: !p[k] }));
+  const nColsPer = 4 + periodo.clases.length;
+  const celdasPer = (x, peso) => (<>
+    <td className="agri-td" style={{ ...tdR, fontSize: 12, color: colorCant(x.inicial) }}>{fmtQ(x.inicial)}</td>
+    {periodo.clases.map((c) => {
+      const v = x.comp[c] || 0;
+      return <td key={c} className="agri-td" style={{ ...tdR, fontSize: 12, color: Math.abs(v) < 0.005 ? "var(--ink-soft)" : v < 0 ? "var(--rust)" : "var(--green)" }}>{fmtSigno(v)}</td>;
+    })}
+    <td className="agri-td" style={{ ...tdR, fontWeight: peso, color: colorCant(x.final) }}>{x.un ? fmtCant(x.final, x.un) : fmtQ(x.final)}</td>
+  </>);
+  const vistaPeriodo = (
+    <>
+      <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 12, marginBottom: 20 }}>
+        <Kpi label="Período" valor={<span style={{ fontSize: "0.7em" }}>{periodoTxt}</span>} />
+        <Kpi label="Artículos" valor={fmtNum(periodo.articulos.length)} sub="con stock o movimientos en el período" />
+        <Kpi label="Movimientos" valor={fmtNum(periodo.nMovs)} sub="en el período, sin apertura ni cierre" />
+        <Kpi label="Depósitos con movimientos" valor={fmtNum(periodo.depositos)} />
+      </div>
+      <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
+        <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line)" }}>
+          <Titulo derecha={<>
+            <span>{fmtNum(periodo.articulos.length)} artículos · del {periodoTxt} · tocá un artículo para verlo por depósito</span>
+            <span data-pdf-ignore><button className="agri-btn agri-btn-outline" onClick={exportarPeriodo}><Download size={13} /> Exportar</button></span>
+          </>}>Resumen por período</Titulo>
+        </div>
+        <div style={{ overflowX: "auto", maxHeight: 640, overflowY: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 + periodo.clases.length * 100 }}>
+            <thead>
+              <tr>
+                <th className="agri-th" style={{ ...thS, width: 22 }} />
+                <th className="agri-th" style={thS}>Artículo</th>
+                <th className="agri-th" style={{ ...thS, textAlign: "right" }} title="Apertura y movimientos anteriores al período">Inicial</th>
+                {periodo.clases.map((c) => <th key={c} className="agri-th" style={{ ...thS, textAlign: "right" }}>{CLASES[c].label}</th>)}
+                <th className="agri-th" style={{ ...thS, textAlign: "right" }}>Final</th>
+              </tr>
+            </thead>
+            <tbody>
+              {periodo.articulos.map((a, i) => {
+                const ab = !!abiertosPer[a.artKey];
+                return (
+                  <React.Fragment key={a.artKey}>
+                    {(i === 0 || periodo.articulos[i - 1].familia !== a.familia) && (
+                      <tr style={{ background: "rgba(75,107,58,0.10)" }}>
+                        <td colSpan={nColsPer} className="agri-td" style={{ fontSize: 11, fontWeight: 700, padding: "6px 10px", textTransform: "uppercase", letterSpacing: "0.02em" }}>{a.familia}</td>
+                      </tr>
+                    )}
+                    <tr className="agri-tr" onClick={() => togglePer(a.artKey)} style={{ cursor: "pointer", background: ab ? "rgba(184,132,46,0.12)" : undefined }}>
+                      <td className="agri-td" style={{ color: "var(--ink-soft)", padding: "8px 4px 8px 10px" }}>{ab ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
+                      <td className="agri-td" style={{ fontSize: 12 }}>{a.art} <span style={{ color: "var(--ink-soft)", fontSize: 11 }}>{a.un}</span>
+                        <div style={{ fontSize: 10, color: "var(--ink-soft)" }}>{a.deps.length === 1 ? a.deps[0].dep : `${a.deps.length} depósitos`} · {a.movs} mov.</div>
+                      </td>
+                      {celdasPer(a, 700)}
+                    </tr>
+                    {ab && a.deps.map((e) => (
+                      <tr key={e.key} style={{ background: "rgba(184,132,46,0.05)" }}>
+                        <td className="agri-td" />
+                        <td className="agri-td" style={{ fontSize: 11, paddingLeft: 22 }}>{e.dep} <span style={{ color: "var(--ink-soft)" }}>· {e.movs} mov.</span></td>
+                        {celdasPer({ ...e, un: "" }, 600)}
+                      </tr>
+                    ))}
+                  </React.Fragment>
+                );
+              })}
+              {periodo.articulos.length === 0 && <tr><td colSpan={nColsPer} className="agri-td" style={{ textAlign: "center", padding: 30, color: "var(--ink-soft)" }}>Ningún artículo con stock o movimientos en el período.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -910,7 +1115,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const modoMovil = useModoMovil();
   const pdfMovil = usePdfMovil(exportarPDF);
   const [filtrosMovil, setFiltrosMovil] = useState(false);
-  const nFiltrosMovil = [deposito, familia, admin, tipoMov].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0) + (desde && vista === "recepcion" ? 1 : 0) + (hasta ? 1 : 0);
+  const nFiltrosMovil = [deposito, familia, admin, tipoMov].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0) + (desde && conDesde ? 1 : 0) + (hasta ? 1 : 0);
   const familiasMovil = useMemo(() => {
     const m = new Map();
     articulos.forEach((a) => { if (!m.has(a.familia)) m.set(a.familia, []); m.get(a.familia).push(a); });
@@ -919,7 +1124,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const vistaMovil = (
     <div className="mv">
       <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF_STOCK)} onPdf={pdfMovil.pedir}
-        nota={vista === "recepcion" ? `hasta ${fmtFecha(fechaRef)}` : `stock al ${fmtFecha(fechaRef)}`}
+        nota={vista === "recepcion" ? `hasta ${fmtFecha(fechaRef)}` : vista === "periodo" ? `del ${periodoTxt}` : `stock al ${fmtFecha(fechaRef)}`}
         filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
       <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
         onLimpiar={() => { setDeposito("Todos"); setFamilia("Todos"); setAdmin("Todos"); setBuscar(""); setTipoMov("Todos"); setDesde(""); setHasta(""); }}>
@@ -935,39 +1140,65 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
             {familias.map((f) => <option key={f} value={f}>{f}</option>)}
           </select>
         </MCampoFiltro>
-        <MCampoFiltro label={vista === "recepcion" ? "Recepción" : "Movimiento"}>
+        {vista !== "periodo" && <MCampoFiltro label={vista === "recepcion" ? "Recepción" : "Movimiento"}>
           <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}>
             <option value="Todos">{vista === "recepcion" ? "Todas las recepciones" : "Todos los movimientos"}</option>
             {tiposMov.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
-        </MCampoFiltro>
-        {vista === "recepcion" && <MCampoFiltro label="Desde"><input className="agri-input" type="date" value={desde} min={fechaMin} max={hasta || fechaMax} onChange={(e) => setDesde(e.target.value)} /></MCampoFiltro>}
-        <MCampoFiltro label={vista === "recepcion" ? "Hasta" : "Stock al"}><input className="agri-input" type="date" value={hasta} min={fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
+        </MCampoFiltro>}
+        {conDesde && <MCampoFiltro label="Desde"><input className="agri-input" type="date" value={desde} min={fechaMin} max={hasta || fechaMax} onChange={(e) => setDesde(e.target.value)} /></MCampoFiltro>}
+        <MCampoFiltro label={conDesde ? "Hasta" : "Stock al"}><input className="agri-input" type="date" value={hasta} min={fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
         <MCampoFiltro label="Buscar" ancho>
           <input className="agri-input" placeholder="Artículo, comprobante, concepto…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
         </MCampoFiltro>
       </MPanelFiltros>
-      <MSegmento opciones={[["existencias", "Existencias"], ["recepcion", "Recepción y uso"]]} valor={vista} onChange={setVista} />
+      <MSegmento opciones={VISTAS.map(([k, l]) => [k, k === "recepcion" ? "Recepción" : l])} valor={vista} onChange={setVista} />
       {tipos.length > 1 && <MChips valor={tipo} onChange={setTipo} opciones={[["Todos", "Todos"], ...tipos.map((t) => [t, t])]} />}
-      {vista === "recepcion" ? (<>
+      {vista === "periodo" ? (<>
+        <MKpis>
+          <MKpi label="Artículos" valor={fmtNum(periodo.articulos.length)} sub="con stock o movimientos" />
+          <MKpi label="Movimientos" valor={fmtNum(periodo.nMovs)} sub={`${fmtNum(periodo.depositos)} depósitos`} />
+        </MKpis>
+        <MTarjeta titulo="Resumen por período" sub={`Del ${periodoTxt}. Tocá un artículo para ver inicial, movimientos y final.`}>
+          <MLista limite={20} textoMas="Ver todos los artículos" vacio="Sin movimientos en el período" items={periodo.articulos.map((a) => ({
+            key: a.artKey, titulo: a.art, sub: `inicial ${fmtQ(a.inicial)} · ${a.movs} mov.`,
+            valor: <span style={{ color: colorCant(a.final) }}>{fmtCant(a.final, a.un)}</span>,
+            contenido: () => <>{(a.deps.length > 1 ? [a, ...a.deps] : a.deps).map((x, j) => (
+              <div key={j} style={{ marginTop: j ? 10 : 0 }}>
+                <MFilas filas={[
+                  [<strong>{x === a ? "Todos los depósitos" : x.dep}</strong>, ""],
+                  ["Inicial", fmtQ(x.inicial)],
+                  ...periodo.clases.filter((c) => Math.abs(x.comp[c] || 0) > 0.005).map((c) => [CLASES[c].label, <span style={{ color: x.comp[c] < 0 ? "var(--rust)" : "var(--green)" }}>{fmtSigno(x.comp[c])}</span>]),
+                  ["Final", <span style={{ color: colorCant(x.final) }}>{fmtCant(x.final, a.un)}</span>],
+                ]} />
+              </div>
+            ))}</>,
+          }))} />
+        </MTarjeta>
+      </>) : vista === "recepcion" ? (<>
         <MKpis>
           <MKpi label="Recepciones" valor={fmtNum(kpisRecep.recepciones)} sub={`${fmtNum(kpisRecep.articulos)} artículos`} />
           <MKpi label="Usos sin recepción" valor={fmtNum(kpisRecep.sinRecepcion)} />
         </MKpis>
         <MTarjeta titulo="Recepción y uso" sub="Tocá un artículo para ver cada recepción y dónde se usó.">
           <MLista limite={20} textoMas="Ver todos los artículos" vacio="Sin recepciones" items={recepciones.map((a) => ({
-            key: a.artKey, titulo: a.art, sub: `${a.nLotes} ${a.nLotes === 1 ? "recepción" : "recepciones"} · usado ${fmtQ(a.usado)}`,
-            valor: fmtCant(a.recibido, a.un),
+            key: a.artKey, titulo: a.art, sub: `${a.nLotes} ${a.nLotes === 1 ? "recepción" : "recepciones"} · recibido ${fmtQ(a.recibido)} · usado ${fmtQ(a.usado)}${a.sinCant > 0.005 ? ` (${fmtQ(a.sinCant)} sin recepción)` : ""}`,
+            valor: <span style={{ color: colorCant(a.recibido - a.usado) }}>{fmtCant(a.recibido - a.usado, a.un)}</span>,
             contenido: () => <MFilas filas={a.deps.flatMap((d) => d.lotes.map((l) => [
               `${fmtFecha(l.fecha)} · ${d.dep}`, `${fmtQ(l.usado)} / ${fmtQ(l.cant)}`,
               [compTxt(l.fila), origenTxt(l.fila)].filter(Boolean).join(" · ") + (l.usos.length ? ` → ${l.usos.map((u) => `${destinoTxt(u.fila)} ${fmtQ(u.cant)}`).join(" · ")}` : " → sin usar"),
-            ]))} />,
+            ]).concat(d.sinRecepcion.map((x) => [`${fmtFecha(x.fila["Fecha"])} · ${d.dep}`, <span style={{ color: "var(--rust)" }}>-{fmtQ(x.cant)}</span>,
+              `Sin recepción que lo cubra · ${[compTxt(x.fila), destinoTxt(x.fila)].filter(Boolean).join(" · ")}`])))} />,
           }))} />
         </MTarjeta>
       </>) : (<>
       <MKpis>
         <MKpi label="Artículos con stock" valor={fmtNum(kpisExist.articulos)} sub={`${fmtNum(kpisExist.depositos)} depósitos`} />
         <MKpi label="Saldos negativos" valor={fmtNum(kpisExist.negativos)} />
+        {kpisExist.ultimo && <MKpi ancho label="Último movimiento" valor={fmtFecha(kpisExist.ultimo["Fecha"])}>
+          <div className="mv-item-sub">{[kpisExist.ultimo["Tipo mov."], compTxt(kpisExist.ultimo)].filter(Boolean).join(" · ")}</div>
+          <div className="mv-item-sub">{kpisExist.ultimo["Concepto"] || kpisExist.ultimo["Persona"] || kpisExist.ultimo["Articulo"]}</div>
+        </MKpi>}
       </MKpis>
       <MTarjeta titulo="Artículos por depósito" sub="Tocá una familia, después un artículo para ver su stock en cada depósito.">
         <MLista vacio="Sin stock" items={familiasMovil.map(([f, arts]) => ({
@@ -976,8 +1207,8 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
             <MLista limite={15} textoMas="Ver todos los artículos" items={arts.map((a) => ({
               key: a.artKey, titulo: a.art, sub: `${a.deps.length} ${a.deps.length === 1 ? "depósito" : "depósitos"}`,
               valor: <span style={{ color: colorCant(a.total) }}>{fmtCant(a.total, a.un)}</span>,
-              contenido: () => <MFilas filas={a.deps.map((e) => [e.dep, <span style={{ color: colorCant(e.saldo) }}>{fmtQ(e.saldo)}</span>,
-                CLASES_SALDO.filter((c) => Math.abs(e.comp[c] || 0) > 0.005).map((c) => `${CLASES[c].label} ${fmtSigno(e.comp[c])}`).join(" · ")])} />,
+              contenido: () => <MovilDetalleArticulo art={a} filas={filasPorArt.get(a.artKey) || []} orden={ordenDetalle} onOrden={setOrdenDetalle}
+                filtroMov={filtroMovActivo && !(tipoMov === "Todos" && matchArt(a)) ? matchMov : null} />,
             }))} />
           ),
         }))} />
@@ -1023,7 +1254,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                 {tipos.map((t) => <button key={t} className="agri-chip" data-active={tipo === t} onClick={() => setTipo(t)}>{t}</button>)}
               </div>
               <div style={{ display: "inline-flex", border: "1px solid var(--ink)", borderRadius: 6, overflow: "hidden" }}>
-                {[["existencias", "Existencias"], ["recepcion", "Recepción y uso"]].map(([k, l]) => (
+                {VISTAS.map(([k, l]) => (
                   <button key={k} onClick={() => setVista(k)}
                     style={{ border: "none", padding: "6px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", font: "inherit", background: vista === k ? "var(--ink)" : "transparent", color: vista === k ? "var(--paper)" : "var(--ink)" }}>
                     {l}
@@ -1051,19 +1282,19 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                 <option value="Todos">Todas las familias</option>
                 {familias.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
-              <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}
+              {vista !== "periodo" && <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}
                 title={vista === "recepcion" ? "Tipo de recepción" : "Muestra los artículos y movimientos de ese tipo; los saldos siguen completos"}>
                 <option value="Todos">{vista === "recepcion" ? "Todas las recepciones" : "Todos los movimientos"}</option>
                 {tiposMov.map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-              {vista === "recepcion" && (
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }} title="Recepciones desde esa fecha">Desde
+              </select>}
+              {conDesde && (
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }} title={vista === "periodo" ? "Inicio del período. Vacío = desde la apertura." : "Recepciones desde esa fecha"}>Desde
                   <input className="agri-input" type="date" value={desde} min={fechaMin} max={hasta || fechaMax} onChange={(e) => setDesde(e.target.value)} />
                 </label>
               )}
               <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }}
-                title={vista === "recepcion" ? "Recepciones y usos hasta esa fecha" : "Stock a esa fecha. Vacío = hasta el último movimiento."}>
-                {vista === "recepcion" ? "Hasta" : "Stock al"}
+                title={vista === "recepcion" ? "Recepciones y usos hasta esa fecha" : vista === "periodo" ? "Fin del período. Vacío = hasta el último movimiento." : "Stock a esa fecha. Vacío = hasta el último movimiento."}>
+                {conDesde ? "Hasta" : "Stock al"}
                 <input className="agri-input" type="date" value={hasta} min={fechaMin} max={fechaMax} onChange={(e) => setHasta(e.target.value)} />
               </label>
               {hayFiltros && <button className="agri-btn agri-btn-outline" onClick={resetFiltros}>✕ Limpiar</button>}
@@ -1071,7 +1302,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
           </div>
 
           {tarjetaAvisos}
-          {vista === "recepcion" ? vistaRecepcion : vistaExistencias}
+          {vista === "recepcion" ? vistaRecepcion : vista === "periodo" ? vistaPeriodo : vistaExistencias}
           {tablaDetalle}
         </>
       )}
