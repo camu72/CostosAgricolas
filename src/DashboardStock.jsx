@@ -288,8 +288,10 @@ function DetalleRecepcion({ art, colSpan }) {
                         <span style={{ fontWeight: 400, fontSize: 10, color: "var(--ink-soft)", marginLeft: 8 }}>{fmtNum(d.lotes.length)} {d.lotes.length === 1 ? "recepción" : "recepciones"}</span>
                       </td>
                       <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.recibido)}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.usado)}</td>
-                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.recibido - d.usado)}</td>
+                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700 }}>{fmtQ(d.usado)}
+                        {d.sinCant > 0.005 && <div style={{ fontSize: 9, fontWeight: 400, color: "var(--rust)" }}>{fmtQ(d.sinCant)} sin recepción</div>}
+                      </td>
+                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 700, color: colorCant(d.recibido - d.usado) }}>{fmtQ(d.recibido - d.usado)}</td>
                     </tr>
                     {d.lotes.map((l) => {
                       const k = `${d.dep}|${l.fila._i}`;
@@ -555,11 +557,14 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         && (artTxt || matchTexto(l.fila) || l.usos.some((u) => matchTexto(u.fila))));
       const sinRecepcion = tipoMov === "Todos" ? g.sinRecepcion.filter((s) => (!desde || (s.fila["Fecha"] || "") >= desde) && (artTxt || matchTexto(s.fila))) : [];
       if (!lotes.length && !sinRecepcion.length) return;
-      if (!m.has(g.artKey)) m.set(g.artKey, { artKey: g.artKey, art: g.art, un: g.un, familia: g.familia, deps: [], recibido: 0, usado: 0, nLotes: 0, nSin: 0 });
+      if (!m.has(g.artKey)) m.set(g.artKey, { artKey: g.artKey, art: g.art, un: g.un, familia: g.familia, deps: [], recibido: 0, usado: 0, sinCant: 0, nLotes: 0, nSin: 0 });
       const a = m.get(g.artKey);
-      const recibido = lotes.reduce((t, l) => t + l.cant, 0), usado = lotes.reduce((t, l) => t + l.usado, 0);
-      a.deps.push({ dep: g.dep, lotes, sinRecepcion, recibido, usado });
-      a.recibido += recibido; a.usado += usado; a.nLotes += lotes.length; a.nSin += sinRecepcion.length;
+      // "Usado" incluye lo que salió sin una recepción que lo cubra, para que "Queda" sea el saldo
+      // de Existencias (pedido del usuario, 22/12/2026)
+      const sinCant = sinRecepcion.reduce((t, x) => t + x.cant, 0);
+      const recibido = lotes.reduce((t, l) => t + l.cant, 0), usado = lotes.reduce((t, l) => t + l.usado, 0) + sinCant;
+      a.deps.push({ dep: g.dep, lotes, sinRecepcion, recibido, usado, sinCant });
+      a.recibido += recibido; a.usado += usado; a.sinCant += sinCant; a.nLotes += lotes.length; a.nSin += sinRecepcion.length;
     });
     return Array.from(m.values()).map((a) => ({ ...a, deps: a.deps.sort((x, y) => x.dep.localeCompare(y.dep)) }))
       .sort((a, b) => a.familia.localeCompare(b.familia) || a.art.localeCompare(b.art));
@@ -708,7 +713,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     };
     const gris = { fontSize: 6.5, textColor: [107, 94, 79] };
     const tRecep = {
-      titulo: "Recepción y uso", nota: "Cada recepción con los usos que se le asignaron en orden de llegada (primero entrado, primero usado). Días = desde la recepción hasta el uso.",
+      titulo: "Recepción y uso", nota: "Cada recepción con los usos que se le asignaron en orden de llegada (primero entrado, primero usado). Días = desde la recepción hasta el uso. Usado incluye lo que salió sin una recepción que lo cubra, así Queda es igual al saldo de Existencias.",
       head: ["Artículo / Depósito / Recepción", "Comprobante", "Proveedor u origen / Dónde se usó", "Recibido", "Usado", "Queda"],
       align: [null, null, null, "right", "right", "right"],
       body: (() => {
@@ -954,12 +959,14 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                     <tr className="agri-tr" onClick={() => toggleRec(a.artKey)} style={{ cursor: "pointer", background: ab ? "rgba(184,132,46,0.12)" : undefined }}>
                       <td className="agri-td" style={{ color: "var(--ink-soft)", padding: "8px 4px 8px 10px" }}>{ab ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
                       <td className="agri-td" style={{ fontSize: 12 }}>{a.art} <span style={{ color: "var(--ink-soft)", fontSize: 11 }}>{a.un}</span>
-                        {a.nSin > 0 && <span style={{ color: "var(--rust)", fontSize: 11 }}> · {a.nSin} sin recepción</span>}
+                        {a.nSin > 0 && <span style={{ color: "var(--rust)", fontSize: 11 }}> · {a.nSin} {a.nSin === 1 ? "uso" : "usos"} sin recepción</span>}
                       </td>
                       <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtNum(a.nLotes)}</td>
                       <td className="agri-td" style={{ ...tdR, fontSize: 12, color: "var(--green)" }}>{fmtQ(a.recibido)}</td>
-                      <td className="agri-td" style={{ ...tdR, fontSize: 12, color: "var(--rust)" }}>{fmtQ(a.usado)}</td>
-                      <td className="agri-td" style={{ ...tdR, fontWeight: 700 }}>{fmtCant(a.recibido - a.usado, a.un)}</td>
+                      <td className="agri-td" style={{ ...tdR, fontSize: 12, color: "var(--rust)" }}>{fmtQ(a.usado)}
+                        {a.sinCant > 0.005 && <div style={{ fontSize: 10, color: "var(--rust)" }}>{fmtQ(a.sinCant)} sin recepción</div>}
+                      </td>
+                      <td className="agri-td" style={{ ...tdR, fontWeight: 700, color: colorCant(a.recibido - a.usado) }}>{fmtCant(a.recibido - a.usado, a.un)}</td>
                     </tr>
                     {ab && <DetalleRecepcion art={a} colSpan={6} />}
                   </React.Fragment>
@@ -1175,12 +1182,13 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         </MKpis>
         <MTarjeta titulo="Recepción y uso" sub="Tocá un artículo para ver cada recepción y dónde se usó.">
           <MLista limite={20} textoMas="Ver todos los artículos" vacio="Sin recepciones" items={recepciones.map((a) => ({
-            key: a.artKey, titulo: a.art, sub: `${a.nLotes} ${a.nLotes === 1 ? "recepción" : "recepciones"} · usado ${fmtQ(a.usado)}`,
-            valor: fmtCant(a.recibido, a.un),
+            key: a.artKey, titulo: a.art, sub: `${a.nLotes} ${a.nLotes === 1 ? "recepción" : "recepciones"} · recibido ${fmtQ(a.recibido)} · usado ${fmtQ(a.usado)}${a.sinCant > 0.005 ? ` (${fmtQ(a.sinCant)} sin recepción)` : ""}`,
+            valor: <span style={{ color: colorCant(a.recibido - a.usado) }}>{fmtCant(a.recibido - a.usado, a.un)}</span>,
             contenido: () => <MFilas filas={a.deps.flatMap((d) => d.lotes.map((l) => [
               `${fmtFecha(l.fecha)} · ${d.dep}`, `${fmtQ(l.usado)} / ${fmtQ(l.cant)}`,
               [compTxt(l.fila), origenTxt(l.fila)].filter(Boolean).join(" · ") + (l.usos.length ? ` → ${l.usos.map((u) => `${destinoTxt(u.fila)} ${fmtQ(u.cant)}`).join(" · ")}` : " → sin usar"),
-            ]))} />,
+            ]).concat(d.sinRecepcion.map((x) => [`${fmtFecha(x.fila["Fecha"])} · ${d.dep}`, <span style={{ color: "var(--rust)" }}>-{fmtQ(x.cant)}</span>,
+              `Sin recepción que lo cubra · ${[compTxt(x.fila), destinoTxt(x.fila)].filter(Boolean).join(" · ")}`])))} />,
           }))} />
         </MTarjeta>
       </>) : (<>
