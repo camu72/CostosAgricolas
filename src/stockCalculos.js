@@ -202,30 +202,34 @@ export function restarDias(iso, dias) {
 }
 
 /**
- * Resumen de movimientos de un período por Artículo (sumando los depósitos de las filas recibidas).
- * Saldo inicial = filas de apertura + todo lo anterior a "desde". El cierre no suma.
+ * Resumen de un período por Depósito + Artículo: saldo inicial, movimientos del período por clase y
+ * saldo final. Inicial = aperturas + todo lo anterior a "desde". Lo posterior a "hasta" no cuenta.
+ * El cierre no suma. Los movimientos van con su signo (consumos, gastos y traslados enviados en negativo).
+ * @returns [{ key, dep, art, un, artKey, tipo, familia, inicial, comp:{clase:cant}, final, movs }]
  */
-export function resumenMovimientos(rows, { desde = "", hasta = "" } = {}) {
+export function resumenPeriodo(rows, { desde = "", hasta = "" } = {}) {
   const m = new Map();
   rows.forEach((r) => {
     const f = r["Fecha"];
     if (r.clase === "cierre" || (hasta && f && f > hasta)) return;
-    if (!m.has(r.artKey)) m.set(r.artKey, {
-      key: r.artKey, art: r["Articulo"], un: r["Un."], artKey: r.artKey, tipo: r["Tipo"], familia: r.familia,
-      inicial: 0, ingresos: 0, consumos: 0, gastos: 0, ajustes: 0, traslados: 0, final: 0, movs: 0,
+    const key = `${r["Deposito"]}||${r.artKey}`;
+    if (!m.has(key)) m.set(key, {
+      key, dep: r["Deposito"], art: r["Articulo"], un: r["Un."], artKey: r.artKey, tipo: r["Tipo"], familia: r.familia,
+      inicial: 0, comp: {}, final: 0, movs: 0,
     });
-    const e = m.get(r.artKey);
+    const e = m.get(key);
     e.final += r.cant;
     if (r.clase === "inicial" || (desde && f && f < desde)) { e.inicial += r.cant; return; }
     e.movs += 1;
-    if (r.clase === "ingreso") e.ingresos += r.cant;
-    else if (r.clase === "consumo") e.consumos += -r.cant;
-    else if (r.clase === "gasto") e.gastos += -r.cant;
-    else if (r.clase === "ajuste") e.ajustes += r.cant;
-    else if (r.clase === "traslado") e.traslados += r.cant;
+    e.comp[r.clase] = (e.comp[r.clase] || 0) + r.cant;
   });
-  return Array.from(m.values()).map((e) => ({ ...e, final: cero(e.final), traslados: cero(e.traslados) }));
+  return Array.from(m.values()).map((e) => ({
+    ...e, inicial: cero(e.inicial), final: cero(e.final),
+    comp: Object.fromEntries(Object.entries(e.comp).map(([c, v]) => [c, cero(v)])),
+  }));
 }
+// Columnas del resumen por período (la apertura va en "Inicial")
+export const CLASES_PERIODO = CLASES_SALDO.filter((c) => c !== "inicial");
 
 /** Kardex: movimientos en orden de fecha con el saldo acumulado de cada artículo en cada depósito. El cierre no suma. */
 export function kardex(rows) {
