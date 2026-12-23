@@ -355,3 +355,33 @@ export function recepcionYUso(rows) {
   });
   return Array.from(m.values());
 }
+
+/**
+ * Aportes de los socios (pedido del usuario, 23/12/2026). En una sociedad, "Admin" es la
+ * organización y "Socio" quien aporta el stock que entra. Si Admin y Socio son iguales, es stock
+ * propio de la organización (aportado antes o existencia de períodos anteriores).
+ * Por artículo: lo que entró (sin traslados, que sólo cambian de depósito) repartido por socio y
+ * propio, lo usado (consumos, gastos y ajustes negativos) y el saldo. El cierre no cuenta.
+ * @returns [{ artKey, art, un, tipo, familia, socios:{socio:cant}, propio, ingresado, usado, saldo, aportes:[fila] }]
+ */
+export const esAporte = (r) => r.cant > 0 && r.clase !== "traslado" && r.clase !== "cierre";
+export const socioDe = (r) => (r["Socio"] && r["Socio"] !== r["Admin"] ? r["Socio"] : "");
+export function aportesPorArticulo(rows) {
+  const m = new Map();
+  rows.forEach((r) => {
+    if (r.clase === "cierre") return;
+    if (!m.has(r.artKey)) m.set(r.artKey, {
+      artKey: r.artKey, art: r["Articulo"], un: r["Un."], tipo: r["Tipo"], familia: r.familia,
+      socios: {}, propio: 0, ingresado: 0, usado: 0, saldo: 0, aportes: [],
+    });
+    const a = m.get(r.artKey);
+    a.saldo += r.cant;
+    if (esAporte(r)) {
+      const s = socioDe(r);
+      a.ingresado += r.cant; a.aportes.push(r);
+      if (s) a.socios[s] = (a.socios[s] || 0) + r.cant; else a.propio += r.cant;
+    } else if (r.clase !== "traslado" && r.cant < 0) a.usado += -r.cant;
+  });
+  return Array.from(m.values()).map((a) => ({ ...a, saldo: cero(a.saldo) }))
+    .sort((a, b) => a.familia.localeCompare(b.familia) || a.art.localeCompare(b.art));
+}
