@@ -562,8 +562,8 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
       saldo: (filasPorArt.get(a.artKey) || []).reduce((t, r) => t + (r.clase === "cierre" ? 0 : r.cant), 0),
       aportes: a.aportes.sort((x, y) => (x["Fecha"] || "").localeCompare(y["Fecha"] || "") || x._i - y._i),
     }));
-    const articulos = lista.filter((a) => a.ingresado > 0.005
-      && (socio === "Todos" || (socio === "" ? a.propio > 0.005 : (a.socios[socio] || 0) > 0.005))
+    const articulos = lista.filter((a) => a.aportes.length > 0
+      && (socio === "Todos" || (socio === "" ? Math.abs(a.propio) > 0.005 : Math.abs(a.socios[socio] || 0) > 0.005))
       && (!buscarQ || matchArt(a) || a.aportes.some(matchTexto)));
     const ps = new Map();
     articulos.forEach((a) => a.aportes.forEach((r) => {
@@ -824,7 +824,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
       })(),
     };
     const tAportes = {
-      titulo: "Aportes de los socios", nota: `Del ${aportesTxt}. Lo que entró (sin traslados) según quién lo aportó. Propio = Admin y Socio iguales: stock de la organización aportado antes o de períodos anteriores. Saldo al ${fmtFecha(fechaRef)}.`,
+      titulo: "Aportes de los socios", nota: `Del ${aportesTxt}. Comprobantes con Socio distinto de Admin = aportes (positivos) o devoluciones (negativos) de ese socio; los traslados no cuentan. Propio = Admin y Socio iguales: stock de la organización aportado antes o de períodos anteriores. Saldo al ${fmtFecha(fechaRef)}.`,
       head: ["Familia / Artículo", "Un.", ...aportes.socios, "Propio", "Ingresado", "Usado", "Saldo"],
       align: [null, null, ...aportes.socios.map(() => "right"), "right", "right", "right", "right"],
       body: (() => {
@@ -832,7 +832,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         let fam = null;
         aportes.articulos.forEach((a) => {
           if (a.familia !== fam) { fam = a.familia; out.push(filaGrupo(fam, 6 + aportes.socios.length)); }
-          out.push([sangria(a.art), a.un, ...aportes.socios.map((x) => (a.socios[x] ? fmtQ(a.socios[x]) : "—")), a.propio > 0.005 ? fmtQ(a.propio) : "—",
+          out.push([sangria(a.art), a.un, ...aportes.socios.map((x) => (Math.abs(a.socios[x] || 0) > 0.005 ? fmtQ(a.socios[x]) : "—")), Math.abs(a.propio) > 0.005 ? fmtQ(a.propio) : "—",
             fmtQ(a.ingresado), fmtQ(a.usado), { content: fmtQ(a.saldo), styles: { fontStyle: "bold", ...rojo(a.saldo) } }]);
           if (opciones.movimientos) a.aportes.forEach((r) => out.push([
             { ...sangria(`${fmtFecha(r["Fecha"])} · ${nombreSocio(socioDe(r))}`, 14), styles: { ...sangria("", 14).styles, ...gris } }, "",
@@ -1172,12 +1172,12 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   // =========================================================================
   const toggleAp = (k) => setAbiertosAp((p) => ({ ...p, [k]: !p[k] }));
   const nColsAp = 6 + aportes.socios.length;
-  const celdaQ = (v, color) => <td className="agri-td" style={{ ...tdR, fontSize: 12, color: v > 0.005 ? color : "var(--ink-soft)" }}>{v > 0.005 ? fmtQ(v) : "—"}</td>;
+  const celdaQ = (v, color) => <td className="agri-td" style={{ ...tdR, fontSize: 12, color: Math.abs(v) < 0.005 ? "var(--ink-soft)" : v < 0 ? "var(--rust)" : color }}>{Math.abs(v) < 0.005 ? "—" : fmtQ(v)}</td>;
   const vistaAportes = (
     <>
       <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 12, marginBottom: 20 }}>
         <Kpi label="Socios que aportaron" valor={fmtNum(aportes.socios.length)} sub={aportes.socios.length ? aportes.socios.join(" · ") : "ningún aporte de socios"} />
-        <Kpi label="Aportes de socios" valor={fmtNum(aportes.nAportes)} sub="ingresos con Socio distinto de Admin" />
+        <Kpi label="Aportes de socios" valor={fmtNum(aportes.nAportes)} sub="aportes y devoluciones: Socio distinto de Admin" />
         <Kpi label="Ingresos propios" valor={fmtNum(aportes.nPropios)} sub="Admin = Socio: aportado antes o existencia anterior" />
         <Kpi label="Artículos" valor={fmtNum(aportes.articulos.length)} sub={`ingresados del ${aportesTxt}`} />
       </div>
@@ -1240,7 +1240,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                                       <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>{r["Tipo mov."] || etiquetaClase(r)}<div style={{ fontSize: 9, color: "var(--ink-soft)" }}>{compTxt(r)}</div></td>
                                       <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>{r["Deposito"]}</td>
                                       <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>{r["Persona"]}{r["Concepto"] && <div style={{ fontSize: 9, color: "var(--ink-soft)" }}>{r["Concepto"]}</div>}</td>
-                                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 600 }}>{fmtQ(r.cant)}</td>
+                                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 600, color: colorCant(r.cant) }}>{fmtQ(r.cant)}</td>
                                     </tr>
                                   );
                                 })}
@@ -1376,7 +1376,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         <MTarjeta titulo="Aportes por artículo" sub={`Del ${aportesTxt}. Tocá un artículo para ver cada aporte.`}>
           <MLista limite={20} textoMas="Ver todos los artículos" vacio="Sin ingresos" items={aportes.articulos.map((a) => ({
             key: a.artKey, titulo: a.art,
-            sub: [...aportes.socios.filter((x) => a.socios[x] > 0.005).map((x) => `${x} ${fmtQ(a.socios[x])}`), a.propio > 0.005 ? `propio ${fmtQ(a.propio)}` : ""].filter(Boolean).join(" · "),
+            sub: [...aportes.socios.filter((x) => Math.abs(a.socios[x] || 0) > 0.005).map((x) => `${x} ${fmtQ(a.socios[x])}`), Math.abs(a.propio) > 0.005 ? `propio ${fmtQ(a.propio)}` : ""].filter(Boolean).join(" · "),
             valor: fmtCant(a.ingresado, a.un), valorSub: <span style={{ color: colorCant(a.saldo) }}>saldo {fmtQ(a.saldo)}</span>,
             contenido: () => <MFilas filas={a.aportes.map((r) => [`${fmtFecha(r["Fecha"])} · ${nombreSocio(socioDe(r))}`, fmtQ(r.cant),
               [r["Tipo mov."], compTxt(r), r["Deposito"], r["Persona"]].filter(Boolean).join(" · ")])} />,

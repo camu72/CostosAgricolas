@@ -109,6 +109,8 @@ export function claseMovimiento(r) {
   if (r["Dep.Contra"] || /entre\s*dep|trasl|transf/.test(t)) return "traslado";
   if (/gasto/.test(t)) return "gasto";
   if (/consumo/.test(t)) return "consumo";
+  // Remitos y compras son ingresos aunque un renglón venga en negativo (devolución): suman con su signo
+  if (/remito|compra|ingreso/.test(t)) return "ingreso";
   return r["Cant"] >= 0 ? "ingreso" : "consumo";
 }
 // Orden y nombres de las clases (en la composición del saldo de cada artículo)
@@ -360,11 +362,17 @@ export function recepcionYUso(rows) {
  * Aportes de los socios (pedido del usuario, 23/12/2026). En una sociedad, "Admin" es la
  * organización y "Socio" quien aporta el stock que entra. Si Admin y Socio son iguales, es stock
  * propio de la organización (aportado antes o existencia de períodos anteriores).
- * Por artículo: lo que entró (sin traslados, que sólo cambian de depósito) repartido por socio y
- * propio, lo usado (consumos, gastos y ajustes negativos) y el saldo. El cierre no cuenta.
+ * Por artículo: aportes y devoluciones de cada socio y lo propio (ver esAporte), lo usado (consumos
+ * y gastos propios) y el saldo. Ingresado - Usado = Saldo.
  * @returns [{ artKey, art, un, tipo, familia, socios:{socio:cant}, propio, ingresado, usado, saldo, aportes:[fila] }]
  */
-export const esAporte = (r) => r.cant > 0 && r.clase !== "traslado" && r.clase !== "cierre";
+// Regla del usuario (23/12/2026): manda el Admin y el Socio del comprobante.
+//  - Socio distinto de Admin → aporte (positivo) o devolución (negativo) de ese socio, sea cual sea el tipo.
+//  - Socio igual a Admin → stock propio: las entradas (apertura, ingresos, ajustes) van a "Propio" con
+//    su signo, y los consumos y gastos son "Usado".
+//  - Los traslados nunca son aporte: sólo cambian de depósito. El cierre no cuenta.
+export const esAporte = (r) => r.clase !== "traslado" && r.clase !== "cierre"
+  && (!!socioDe(r) || r.clase === "ingreso" || r.clase === "inicial" || r.clase === "ajuste");
 export const socioDe = (r) => (r["Socio"] && r["Socio"] !== r["Admin"] ? r["Socio"] : "");
 export function aportesPorArticulo(rows) {
   const m = new Map();
@@ -380,7 +388,7 @@ export function aportesPorArticulo(rows) {
       const s = socioDe(r);
       a.ingresado += r.cant; a.aportes.push(r);
       if (s) a.socios[s] = (a.socios[s] || 0) + r.cant; else a.propio += r.cant;
-    } else if (r.clase !== "traslado" && r.cant < 0) a.usado += -r.cant;
+    } else if (r.clase === "consumo" || r.clase === "gasto") a.usado += -r.cant;
   });
   return Array.from(m.values()).map((a) => ({ ...a, saldo: cero(a.saldo) }))
     .sort((a, b) => a.familia.localeCompare(b.familia) || a.art.localeCompare(b.art));
