@@ -24,7 +24,7 @@ import {
 const STORAGE_KEY = "stock-gorrion-v2";
 const MAX_COLS_DEPOSITO = 6;   // con más depósitos, la tabla no lleva una columna por depósito: el reparto va en el desplegable
 const PAGE_SIZE = 30;
-const VISTAS = [["existencias", "Existencias"], ["periodo", "Período"], ["recepcion", "Recepción y uso"], ["aportes", "Aportes"]];
+const VISTAS = [["existencias", "Existencias"], ["periodo", "Período"], ["aportes", "Aportes"], ["recepcion", "Recepción y uso"]];
 const NOMBRE_VISTA = Object.fromEntries(VISTAS);
 
 const MODOS_PDF_STOCK = [
@@ -62,7 +62,11 @@ const tdSm = { padding: "4px 7px", fontSize: 11 };
 // Desplegable de un artículo: cada depósito con su composición y, debajo, los movimientos que
 // la forman (desplegados de entrada; cada depósito se puede replegar).
 // ---------------------------------------------------------------------------
-const compTxt = (r) => [r["Comp."], [r["Suc"], r["Numero"]].filter(Boolean).join("-")].filter(Boolean).join(" ");
+// Comprobante con el socio entre paréntesis, p. ej. "RT 4-34 (PJ)" (pedido del usuario, 23/12/2026)
+const compTxt = (r) => {
+  const c = [r["Comp."], [r["Suc"], r["Numero"]].filter(Boolean).join("-")].filter(Boolean).join(" ");
+  return c && r["Socio"] ? `${c} (${r["Socio"]})` : c;
+};
 const COLS_DET = 7;
 
 // Movimientos de un depósito agrupados por tipo de movimiento, en el orden de la composición
@@ -393,6 +397,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const [abiertos, setAbiertos] = useState({});
   const [abiertosRec, setAbiertosRec] = useState({});
   const [abiertosPer, setAbiertosPer] = useState({});
+  const [abiertosPerDep, setAbiertosPerDep] = useState({});
   const [ordenDetalle, setOrdenDetalle] = useState("tipo");   // tipo | fecha (desplegable de cada artículo)
   const [avisosAbiertos, setAvisosAbiertos] = useState(false);
   // Detalle de movimientos
@@ -579,6 +584,13 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const sociosLista = useMemo(() => Array.from(new Set(rows.filter(esAporte).map(socioDe).filter(Boolean))).sort(), [rows]);
   const aportesTxt = `${desde ? fmtFecha(desde) : "inicio"} al ${fmtFecha(fechaRef)}`;
   const nombreSocio = (x) => x || "Propio (organización)";
+  // Movimientos del período de un artículo en un depósito, en orden, con el saldo que arranca en el inicial
+  const movsPeriodo = (artKey, e) => {
+    let saldo = e.inicial;
+    return kardex((filasPorArt.get(artKey) || []).filter((r) => r["Deposito"] === e.dep && r.clase !== "inicial" && r.clase !== "cierre"
+      && (!periodo.desdeEf || (r["Fecha"] || "") >= periodo.desdeEf) && (!hasta || (r["Fecha"] || "") <= hasta)))
+      .map((r) => { saldo += r.cant; return { ...r, saldoPer: saldo }; });
+  };
   const periodoTxt = `${periodo.desdeEf ? fmtFecha(periodo.desdeEf) : "inicio"} al ${fmtFecha(fechaRef)}`;
 
   // ---------- Recepción y uso ----------
@@ -801,8 +813,12 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
             ...periodo.clases.map((c) => ({ content: fmtSigno(x.comp[c]), styles: extra })),
             { content: fmtQ(x.final), styles: { fontStyle: "bold", ...rojo(x.final) } }];
           out.push(fila(a, a.art, 6, { fontStyle: "bold" }));
-          if (a.deps.length > 1) a.deps.forEach((e) => out.push(fila(e, e.dep, 12, { fontSize: 7, textColor: [107, 94, 79] })));
-          else out[out.length - 1][0].content = `${a.art} · ${a.deps[0].dep}`;
+          const movsPdf = (e, n) => { if (opciones.movimientos) movsPeriodo(a.artKey, e).forEach((r) => out.push([
+            { ...sangria(`${fmtFecha(r["Fecha"])} ${r["Tipo mov."] || etiquetaClase(r)} · ${[compTxt(r), r["Concepto"] || r["Persona"]].filter(Boolean).join(" · ")}`, n), styles: { ...sangria("", n).styles, fontSize: 6.5, textColor: [107, 94, 79] } },
+            "", "", ...periodo.clases.map((c) => ({ content: r.clase === c ? fmtSigno(r.cant) : "", styles: { fontSize: 6.5 } })),
+            { content: fmtQ(r.saldoPer), styles: { fontSize: 6.5, textColor: [107, 94, 79] } }])); };
+          if (a.deps.length > 1) a.deps.forEach((e) => { out.push(fila(e, e.dep, 12, { fontSize: 7, textColor: [107, 94, 79] })); movsPdf(e, 18); });
+          else { out[out.length - 1][0].content = `${a.art} · ${a.deps[0].dep}`; movsPdf(a.deps[0], 12); }
         });
         return out;
       })(),
@@ -826,10 +842,6 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         return out;
       })(),
     };
-    const tSocios = {
-      titulo: "Resumen por socio", head: ["Socio", "Aportes", "Artículos", "Último aporte"], align: [null, "right", "right", null],
-      body: aportes.porSocio.map((x) => [nombreSocio(x.socio), fmtNum(x.n), fmtNum(x.arts), fmtFecha(x.ultimo) || "-"]),
-    };
     const tAvisos = avisos.length ? [{
       titulo: "Control de datos", head: ["Aviso", "Detalle"], align: [null, null],
       body: avisos.map((a) => [a.titulo, [a.detalle, ...a.items.slice(0, 12), a.items.length > 12 ? `y ${a.items.length - 12} más` : ""].filter(Boolean).join("\n")]),
@@ -838,7 +850,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
       modo, titulo: vista === "existencias" ? "Stock de Insumos" : `Stock de Insumos · ${NOMBRE_VISTA[vista]}`, cliente: clienteNombre || slug,
       filtros: filtrosTxt(), root: pdfRootRef.current, archivo: "Stock", encabezado: meta?.encabezado,
       modoLabel: modo === "completo" ? `Completo${opciones.movimientos ? " con movimientos" : ""}` : undefined,
-      tablas: [...(vista === "recepcion" ? [tRecep] : vista === "periodo" ? [tPeriodo] : vista === "aportes" ? [tSocios, tAportes] : [tExist]), ...tAvisos],
+      tablas: [...(vista === "recepcion" ? [tRecep] : vista === "periodo" ? [tPeriodo] : vista === "aportes" ? [tAportes] : [tExist]), ...tAvisos],
     });
   };
 
@@ -1109,13 +1121,41 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                       </td>
                       {celdasPer(a, 700)}
                     </tr>
-                    {ab && a.deps.map((e) => (
-                      <tr key={e.key} style={{ background: "rgba(184,132,46,0.05)" }}>
-                        <td className="agri-td" />
-                        <td className="agri-td" style={{ fontSize: 11, paddingLeft: 22 }}>{e.dep} <span style={{ color: "var(--ink-soft)" }}>· {e.movs} mov.</span></td>
-                        {celdasPer({ ...e, un: "" }, 600)}
-                      </tr>
-                    ))}
+                    {ab && a.deps.map((e) => {
+                      const abD = !!abiertosPerDep[e.key];
+                      return (
+                        <React.Fragment key={e.key}>
+                          <tr className="agri-tr" onClick={() => e.movs && setAbiertosPerDep((p) => ({ ...p, [e.key]: !p[e.key] }))}
+                            style={{ background: abD ? "rgba(184,132,46,0.10)" : "rgba(184,132,46,0.05)", cursor: e.movs ? "pointer" : "default" }}>
+                            <td className="agri-td" />
+                            <td className="agri-td" style={{ fontSize: 11, paddingLeft: 14 }}>
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                {e.movs ? (abD ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span style={{ width: 12 }} />}
+                                <strong>{e.dep}</strong> <span style={{ color: "var(--ink-soft)" }}>· {e.movs} mov.</span>
+                              </span>
+                            </td>
+                            {celdasPer({ ...e, un: "" }, 600)}
+                          </tr>
+                          {abD && movsPeriodo(a.artKey, e).map((r) => (
+                            <tr key={r._i} className="agri-tr" style={{ background: "var(--paper-raised)" }}>
+                              <td className="agri-td" />
+                              <td className="agri-td" style={{ ...tdSm, paddingLeft: 34 }}>
+                                <span style={{ fontWeight: 600 }}>{fmtFecha(r["Fecha"]) || "—"}</span> · {r["Tipo mov."] || etiquetaClase(r)}
+                                <div style={{ fontSize: 10, color: "var(--ink-soft)" }}>
+                                  {[compTxt(r), r["Dep.Contra"] && `${r.cant > 0 ? "desde" : "hacia"} ${r["Dep.Contra"]}`, r["Concepto"] || r["Persona"]].filter(Boolean).join(" · ")}
+                                  {r["Descrip. OTA"] && <span style={{ color: "var(--gold)" }}> · {r["Descrip. OTA"]}</span>}
+                                </div>
+                              </td>
+                              <td className="agri-td" />
+                              {periodo.clases.map((c) => (
+                                <td key={c} className="agri-td" style={{ ...tdSm, ...tdR, color: r.cant < 0 ? "var(--rust)" : "var(--green)" }}>{r.clase === c ? fmtSigno(r.cant) : ""}</td>
+                              ))}
+                              <td className="agri-td" style={{ ...tdSm, ...tdR, color: colorCant(r.saldoPer) || "var(--ink-soft)" }}>{fmtQ(r.saldoPer)}</td>
+                            </tr>
+                          ))}
+                        </React.Fragment>
+                      );
+                    })}
                   </React.Fragment>
                 );
               })}
@@ -1141,25 +1181,6 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         <Kpi label="Ingresos propios" valor={fmtNum(aportes.nPropios)} sub="Admin = Socio: aportado antes o existencia anterior" />
         <Kpi label="Artículos" valor={fmtNum(aportes.articulos.length)} sub={`ingresados del ${aportesTxt}`} />
       </div>
-
-      {aportes.porSocio.length > 0 && (
-        <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
-          <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line)" }}><Titulo derecha={<span>tocá un socio para ver sólo sus aportes</span>}>Resumen por socio</Titulo></div>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead><tr>{["Socio", "Aportes", "Artículos", "Último aporte"].map((h, i) => <th key={h} className="agri-th" style={{ textAlign: i ? "right" : "left" }}>{h}</th>)}</tr></thead>
-            <tbody>
-              {aportes.porSocio.map((x) => (
-                <tr key={x.socio} className="agri-tr" style={{ cursor: "pointer", background: socio === x.socio ? "rgba(184,132,46,0.12)" : undefined }} onClick={() => setSocio(socio === x.socio ? "Todos" : x.socio)}>
-                  <td className="agri-td" style={{ fontSize: 12, fontWeight: x.socio ? 600 : 400, color: x.socio ? undefined : "var(--ink-soft)" }}>{nombreSocio(x.socio)}</td>
-                  <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtNum(x.n)}</td>
-                  <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtNum(x.arts)}</td>
-                  <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtFecha(x.ultimo) || "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
 
       <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
         <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line)" }}>
@@ -1271,7 +1292,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                 <tr key={r._i} className="agri-tr" style={{ opacity: r.clase === "cierre" ? 0.6 : 1 }}>
                   <td className="agri-td" style={{ whiteSpace: "nowrap" }}>{fmtFecha(r["Fecha"])}</td>
                   <td className="agri-td" style={{ fontSize: 11 }}>{r["Tipo mov."]}{r.clase === "cierre" && <span style={{ color: "var(--ink-soft)" }}> (no suma)</span>}</td>
-                  <td className="agri-td" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{[r["Comp."], r["Suc"], r["Numero"]].filter(Boolean).join(" ")}</td>
+                  <td className="agri-td" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{compTxt(r)}</td>
                   <td className="agri-td" style={{ fontSize: 11 }}>{r["Campaña"]}</td>
                   <td className="agri-td" style={{ fontSize: 12 }}>{r["Articulo"]}<div style={{ fontSize: 10, color: "var(--ink-soft)" }}>{r.familia}</div></td>
                   <td className="agri-td" style={{ fontSize: 11 }}>{r["Deposito"]}{r["Dep.Contra"] && <div style={{ fontSize: 10, color: "var(--ink-soft)" }}>{r.cant > 0 ? "desde" : "hacia"} {r["Dep.Contra"]}</div>}</td>
@@ -1352,12 +1373,6 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
           <MKpi label="Socios que aportaron" valor={fmtNum(aportes.socios.length)} sub={`${fmtNum(aportes.nAportes)} aportes`} />
           <MKpi label="Ingresos propios" valor={fmtNum(aportes.nPropios)} sub="Admin = Socio" />
         </MKpis>
-        {aportes.porSocio.length > 0 && <MTarjeta titulo="Por socio" sub="Tocá un socio para ver sólo sus aportes.">
-          <MLista items={aportes.porSocio.map((x) => ({
-            key: x.socio || "(propio)", titulo: <span onClick={() => setSocio(socio === x.socio ? "Todos" : x.socio)} style={{ color: socio === x.socio ? "var(--gold)" : undefined }}>{nombreSocio(x.socio)}</span>,
-            sub: `${fmtNum(x.arts)} ${x.arts === 1 ? "artículo" : "artículos"} · último ${fmtFecha(x.ultimo) || "—"}`, valor: `${fmtNum(x.n)} ${x.n === 1 ? "aporte" : "aportes"}`,
-          }))} />
-        </MTarjeta>}
         <MTarjeta titulo="Aportes por artículo" sub={`Del ${aportesTxt}. Tocá un artículo para ver cada aporte.`}>
           <MLista limite={20} textoMas="Ver todos los artículos" vacio="Sin ingresos" items={aportes.articulos.map((a) => ({
             key: a.artKey, titulo: a.art,
@@ -1383,6 +1398,9 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                   ["Inicial", fmtQ(x.inicial)],
                   ...periodo.clases.filter((c) => Math.abs(x.comp[c] || 0) > 0.005).map((c) => [CLASES[c].label, <span style={{ color: x.comp[c] < 0 ? "var(--rust)" : "var(--green)" }}>{fmtSigno(x.comp[c])}</span>]),
                   ["Final", <span style={{ color: colorCant(x.final) }}>{fmtCant(x.final, a.un)}</span>],
+                  ...(x === a ? [] : movsPeriodo(a.artKey, x).map((r) => [<span style={{ paddingLeft: 10, display: "inline-block", fontWeight: 400 }}>{fmtFecha(r["Fecha"])} · {r["Tipo mov."] || etiquetaClase(r)}</span>,
+                    <span style={{ color: r.cant < 0 ? "var(--rust)" : "var(--green)" }}>{fmtSigno(r.cant)}</span>,
+                    `${[compTxt(r), r["Concepto"] || r["Persona"]].filter(Boolean).join(" · ")} · saldo ${fmtQ(r.saldoPer)}`])),
                 ]} />
               </div>
             ))}</>,
