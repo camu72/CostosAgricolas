@@ -10,7 +10,7 @@ import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } fr
 import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MSegmento, MChips, MKpis, MKpi, MTarjeta, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
 import {
   NODO_STOCK, COLS_STOCK, REQUERIDAS_STOCK, alinearColumnas, prepararFilas, calcularExistencias, existenciasPorArticulo,
-  kardex, recepcionYUso, resumenPeriodo, controlDatos, CLASES, CLASES_SALDO, CLASES_PERIODO, etiquetaClase,
+  kardex, recepcionYUso, resumenPeriodo, aportesPorArticulo, esAporte, socioDe, controlDatos, CLASES, CLASES_SALDO, CLASES_PERIODO, etiquetaClase,
   fmtNum, fmtQ, fmtCant, fmtFecha,
 } from "./stockCalculos.js";
 
@@ -24,7 +24,7 @@ import {
 const STORAGE_KEY = "stock-gorrion-v2";
 const MAX_COLS_DEPOSITO = 6;   // con más depósitos, la tabla no lleva una columna por depósito: el reparto va en el desplegable
 const PAGE_SIZE = 30;
-const VISTAS = [["existencias", "Existencias"], ["periodo", "Período"], ["recepcion", "Recepción y uso"]];
+const VISTAS = [["existencias", "Existencias"], ["periodo", "Período"], ["recepcion", "Recepción y uso"], ["aportes", "Aportes"]];
 const NOMBRE_VISTA = Object.fromEntries(VISTAS);
 
 const MODOS_PDF_STOCK = [
@@ -385,6 +385,8 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const [buscar, setBuscar] = useState("");
   const [vista, setVista] = useState("existencias");   // existencias | periodo | recepcion
   const [tipoMov, setTipoMov] = useState("Todos");
+  const [socio, setSocio] = useState("Todos");
+  const [abiertosAp, setAbiertosAp] = useState({});
   const [desde, setDesde] = useState("");
   const [soloStock, setSoloStock] = useState(true);
   const [hasta, setHasta] = useState("");
@@ -432,7 +434,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     }
   }, [slug, cloudDb]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const resetFiltros = () => { setTipo("Todos"); setAdmin("Todos"); setDeposito("Todos"); setFamilia("Todos"); setBuscar(""); setTipoMov("Todos"); setDesde(""); setHasta(""); };
+  const resetFiltros = () => { setTipo("Todos"); setAdmin("Todos"); setDeposito("Todos"); setFamilia("Todos"); setBuscar(""); setTipoMov("Todos"); setSocio("Todos"); setDesde(""); setHasta(""); };
   const handleFile = useCallback(async (file) => {
     if (!file) return;
     setParsing(true); setError("");
@@ -464,7 +466,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const depositos = useMemo(() => lista("Deposito"), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
   const tiposMov = useMemo(() => lista("Tipo mov.", rows.filter((r) => vista === "existencias" || r.cant > 0)), [rows, vista]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (tipoMov !== "Todos" && !tiposMov.includes(tipoMov)) setTipoMov("Todos"); }, [tiposMov]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (vista === "periodo") setTipoMov("Todos"); }, [vista]);   // el período no filtra por tipo de movimiento
+  useEffect(() => { if (vista === "periodo" || vista === "aportes") setTipoMov("Todos"); }, [vista]);   // período y aportes no filtran por tipo de movimiento
   const familias = useMemo(() => lista("familia", rows.filter((r) => tipo === "Todos" || r["Tipo"] === tipo)), [rows, tipo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (familia !== "Todos" && !familias.includes(familia)) setFamilia("Todos"); }, [familias]); // eslint-disable-line react-hooks/exhaustive-deps
   const fechaMax = useMemo(() => rows.reduce((mx, r) => (r["Fecha"] > mx ? r["Fecha"] : mx), ""), [rows]);
@@ -515,7 +517,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const toggleArt = (k) => setAbiertos((p) => ({ ...p, [k]: !p[k] }));
 
   // ---------- Detalle de movimientos (todas las filas filtradas, con apertura y cierre) ----------
-  const conDesde = vista === "recepcion" || vista === "periodo";
+  const conDesde = vista === "recepcion" || vista === "periodo" || vista === "aportes";
   const filasDetalle = useMemo(() => filasHasta.filter((r) => (!conDesde || !desde || !r["Fecha"] || r["Fecha"] >= desde) && matchMov(r)), [filasHasta, buscarQ, tipoMov, desde, conDesde]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- Resumen por período ----------
@@ -543,6 +545,40 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
       depositos: new Set(articulos.flatMap((a) => a.deps.filter((e) => e.movs > 0).map((e) => e.dep))).size,
     };
   }, [vista, filasBase, filasPorArt, desde, hasta, fechaMin, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------- Aportes de los socios ----------
+  // Admin = organización; Socio = quien aporta lo que entra. Admin = Socio → propio de la organización.
+  const aportes = useMemo(() => {
+    if (vista !== "aportes") return { articulos: [], socios: [], porSocio: [], nAportes: 0, nPropios: 0 };
+    const enRango = (r) => (!desde || !r["Fecha"] || r["Fecha"] >= desde);
+    const lista = aportesPorArticulo(filasHasta.filter(enRango)).map((a) => ({
+      ...a,
+      // el saldo es el de Existencias a la fecha "Hasta", aunque haya un "Desde"
+      saldo: (filasPorArt.get(a.artKey) || []).reduce((t, r) => t + (r.clase === "cierre" ? 0 : r.cant), 0),
+      aportes: a.aportes.sort((x, y) => (x["Fecha"] || "").localeCompare(y["Fecha"] || "") || x._i - y._i),
+    }));
+    const articulos = lista.filter((a) => a.ingresado > 0.005
+      && (socio === "Todos" || (socio === "" ? a.propio > 0.005 : (a.socios[socio] || 0) > 0.005))
+      && (!buscarQ || matchArt(a) || a.aportes.some(matchTexto)));
+    const ps = new Map();
+    articulos.forEach((a) => a.aportes.forEach((r) => {
+      const s = socioDe(r);
+      if (!ps.has(s)) ps.set(s, { socio: s, n: 0, arts: new Set(), ultimo: "" });
+      const x = ps.get(s);
+      x.n += 1; x.arts.add(a.artKey); if ((r["Fecha"] || "") > x.ultimo) x.ultimo = r["Fecha"];
+    }));
+    const porSocio = Array.from(ps.values()).map((x) => ({ ...x, arts: x.arts.size }))
+      .sort((a, b) => (a.socio === "") - (b.socio === "") || b.n - a.n || a.socio.localeCompare(b.socio));
+    return {
+      articulos, porSocio,
+      socios: porSocio.filter((x) => x.socio).map((x) => x.socio),
+      nAportes: porSocio.filter((x) => x.socio).reduce((t, x) => t + x.n, 0),
+      nPropios: (porSocio.find((x) => !x.socio) || { n: 0 }).n,
+    };
+  }, [vista, filasHasta, filasPorArt, desde, socio, buscarQ]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sociosLista = useMemo(() => Array.from(new Set(rows.filter(esAporte).map(socioDe).filter(Boolean))).sort(), [rows]);
+  const aportesTxt = `${desde ? fmtFecha(desde) : "inicio"} al ${fmtFecha(fechaRef)}`;
+  const nombreSocio = (x) => x || "Propio (organización)";
   const periodoTxt = `${periodo.desdeEf ? fmtFecha(periodo.desdeEf) : "inicio"} al ${fmtFecha(fechaRef)}`;
 
   // ---------- Recepción y uso ----------
@@ -646,6 +682,19 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     }));
     libro(data, "Recepción y uso", `stock_recepcion_uso_${fechaRef}.xlsx`);
   };
+  const exportarAportes = () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(aportes.articulos.map((a) => ({
+      Tipo: a.tipo, Familia: a.familia, Articulo: a.art, "Un.": a.un,
+      ...Object.fromEntries(aportes.socios.map((x) => [x, r2(a.socios[x])])),
+      "Propio (organización)": r2(a.propio), Ingresado: r2(a.ingresado), Usado: r2(a.usado), Saldo: r2(a.saldo),
+    }))), "Por artículo");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(aportes.articulos.flatMap((a) => a.aportes.map((r) => ({
+      Fecha: fmtFecha(r["Fecha"]), Admin: r["Admin"], Socio: nombreSocio(socioDe(r)), Familia: a.familia, Articulo: a.art, "Un.": a.un,
+      "Tipo mov.": r["Tipo mov."], Comprobante: compTxt(r), Deposito: r["Deposito"], Proveedor: r["Persona"], Concepto: r["Concepto"], Cantidad: r2(r.cant),
+    })))), "Aportes");
+    XLSX.writeFile(wb, `stock_aportes_${fechaRef}.xlsx`);
+  };
   const exportarMovimientos = useCallback(() => {
     const data = sorted.map((r) => {
       const o = {};
@@ -662,13 +711,14 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const filtrosTxt = () => {
     const f = [["Modo", NOMBRE_VISTA[vista]]];
     if (tipo !== "Todos") f.push(["Tipo", tipo]);
-    if (tipoMov !== "Todos" && vista !== "periodo") f.push([vista === "recepcion" ? "Recepciones" : "Movimientos", tipoMov]);
+    if (tipoMov !== "Todos" && vista !== "periodo" && vista !== "aportes") f.push([vista === "recepcion" ? "Recepciones" : "Movimientos", tipoMov]);
     if (admin !== "Todos") f.push(["Admin", admin]);
     if (deposito !== "Todos") f.push(["Depósito", deposito]);
     if (familia !== "Todos") f.push(["Familia", familia]);
     if (buscar.trim()) f.push(["Búsqueda", `"${buscar.trim()}"`]);
     if (vista === "recepcion") f.push(["Período", `${desde ? fmtFecha(desde) : "inicio"} – ${fmtFecha(fechaRef)}`]);
     else if (vista === "periodo") f.push(["Período", periodoTxt.replace(" al ", " – ")]);
+    else if (vista === "aportes") { f.push(["Período", aportesTxt.replace(" al ", " – ")]); if (socio !== "Todos") f.push(["Socio", nombreSocio(socio)]); }
     else { f.push(["Stock al", fmtFecha(fechaRef)]); if (!soloStock) f.push(["Artículos", "también con saldo cero"]); }
     return f;
   };
@@ -757,6 +807,29 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
         return out;
       })(),
     };
+    const tAportes = {
+      titulo: "Aportes de los socios", nota: `Del ${aportesTxt}. Lo que entró (sin traslados) según quién lo aportó. Propio = Admin y Socio iguales: stock de la organización aportado antes o de períodos anteriores. Saldo al ${fmtFecha(fechaRef)}.`,
+      head: ["Familia / Artículo", "Un.", ...aportes.socios, "Propio", "Ingresado", "Usado", "Saldo"],
+      align: [null, null, ...aportes.socios.map(() => "right"), "right", "right", "right", "right"],
+      body: (() => {
+        const out = [];
+        let fam = null;
+        aportes.articulos.forEach((a) => {
+          if (a.familia !== fam) { fam = a.familia; out.push(filaGrupo(fam, 6 + aportes.socios.length)); }
+          out.push([sangria(a.art), a.un, ...aportes.socios.map((x) => (a.socios[x] ? fmtQ(a.socios[x]) : "—")), a.propio > 0.005 ? fmtQ(a.propio) : "—",
+            fmtQ(a.ingresado), fmtQ(a.usado), { content: fmtQ(a.saldo), styles: { fontStyle: "bold", ...rojo(a.saldo) } }]);
+          if (opciones.movimientos) a.aportes.forEach((r) => out.push([
+            { ...sangria(`${fmtFecha(r["Fecha"])} · ${nombreSocio(socioDe(r))}`, 14), styles: { ...sangria("", 14).styles, ...gris } }, "",
+            { content: [r["Tipo mov."], compTxt(r), r["Deposito"], r["Persona"]].filter(Boolean).join(" · "), colSpan: aportes.socios.length + 1, styles: gris },
+            { content: fmtQ(r.cant), styles: gris }, "", ""]));
+        });
+        return out;
+      })(),
+    };
+    const tSocios = {
+      titulo: "Resumen por socio", head: ["Socio", "Aportes", "Artículos", "Último aporte"], align: [null, "right", "right", null],
+      body: aportes.porSocio.map((x) => [nombreSocio(x.socio), fmtNum(x.n), fmtNum(x.arts), fmtFecha(x.ultimo) || "-"]),
+    };
     const tAvisos = avisos.length ? [{
       titulo: "Control de datos", head: ["Aviso", "Detalle"], align: [null, null],
       body: avisos.map((a) => [a.titulo, [a.detalle, ...a.items.slice(0, 12), a.items.length > 12 ? `y ${a.items.length - 12} más` : ""].filter(Boolean).join("\n")]),
@@ -765,11 +838,11 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
       modo, titulo: vista === "existencias" ? "Stock de Insumos" : `Stock de Insumos · ${NOMBRE_VISTA[vista]}`, cliente: clienteNombre || slug,
       filtros: filtrosTxt(), root: pdfRootRef.current, archivo: "Stock", encabezado: meta?.encabezado,
       modoLabel: modo === "completo" ? `Completo${opciones.movimientos ? " con movimientos" : ""}` : undefined,
-      tablas: [vista === "recepcion" ? tRecep : vista === "periodo" ? tPeriodo : tExist, ...tAvisos],
+      tablas: [...(vista === "recepcion" ? [tRecep] : vista === "periodo" ? [tPeriodo] : vista === "aportes" ? [tSocios, tAportes] : [tExist]), ...tAvisos],
     });
   };
 
-  const hayFiltros = tipo !== "Todos" || admin !== "Todos" || deposito !== "Todos" || familia !== "Todos" || buscar !== "" || tipoMov !== "Todos" || desde !== "" || hasta !== "";
+  const hayFiltros = tipo !== "Todos" || admin !== "Todos" || deposito !== "Todos" || familia !== "Todos" || buscar !== "" || tipoMov !== "Todos" || desde !== "" || hasta !== "" || socio !== "Todos";
 
   // ---------- Sub-header ----------
   const subHeader = (
@@ -1054,6 +1127,119 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
     </>
   );
 
+  // =========================================================================
+  // Modo Aportes: qué aportó cada socio a la organización
+  // =========================================================================
+  const toggleAp = (k) => setAbiertosAp((p) => ({ ...p, [k]: !p[k] }));
+  const nColsAp = 6 + aportes.socios.length;
+  const celdaQ = (v, color) => <td className="agri-td" style={{ ...tdR, fontSize: 12, color: v > 0.005 ? color : "var(--ink-soft)" }}>{v > 0.005 ? fmtQ(v) : "—"}</td>;
+  const vistaAportes = (
+    <>
+      <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 12, marginBottom: 20 }}>
+        <Kpi label="Socios que aportaron" valor={fmtNum(aportes.socios.length)} sub={aportes.socios.length ? aportes.socios.join(" · ") : "ningún aporte de socios"} />
+        <Kpi label="Aportes de socios" valor={fmtNum(aportes.nAportes)} sub="ingresos con Socio distinto de Admin" />
+        <Kpi label="Ingresos propios" valor={fmtNum(aportes.nPropios)} sub="Admin = Socio: aportado antes o existencia anterior" />
+        <Kpi label="Artículos" valor={fmtNum(aportes.articulos.length)} sub={`ingresados del ${aportesTxt}`} />
+      </div>
+
+      {aportes.porSocio.length > 0 && (
+        <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
+          <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line)" }}><Titulo derecha={<span>tocá un socio para ver sólo sus aportes</span>}>Resumen por socio</Titulo></div>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr>{["Socio", "Aportes", "Artículos", "Último aporte"].map((h, i) => <th key={h} className="agri-th" style={{ textAlign: i ? "right" : "left" }}>{h}</th>)}</tr></thead>
+            <tbody>
+              {aportes.porSocio.map((x) => (
+                <tr key={x.socio} className="agri-tr" style={{ cursor: "pointer", background: socio === x.socio ? "rgba(184,132,46,0.12)" : undefined }} onClick={() => setSocio(socio === x.socio ? "Todos" : x.socio)}>
+                  <td className="agri-td" style={{ fontSize: 12, fontWeight: x.socio ? 600 : 400, color: x.socio ? undefined : "var(--ink-soft)" }}>{nombreSocio(x.socio)}</td>
+                  <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtNum(x.n)}</td>
+                  <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtNum(x.arts)}</td>
+                  <td className="agri-td" style={{ ...tdR, fontSize: 12 }}>{fmtFecha(x.ultimo) || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div data-pdf="pantalla" className="agri-card" style={{ padding: 0, overflow: "hidden", marginBottom: 14 }}>
+        <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line)" }}>
+          <Titulo derecha={<>
+            <span>{fmtNum(aportes.articulos.length)} artículos · del {aportesTxt} · tocá un artículo para ver cada aporte</span>
+            <span data-pdf-ignore><button className="agri-btn agri-btn-outline" onClick={exportarAportes}><Download size={13} /> Exportar</button></span>
+          </>}>Aportes por artículo</Titulo>
+        </div>
+        <div style={{ overflowX: "auto", maxHeight: 640, overflowY: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 + aportes.socios.length * 110 }}>
+            <thead>
+              <tr>
+                <th className="agri-th" style={{ ...thS, width: 22 }} />
+                <th className="agri-th" style={thS}>Artículo</th>
+                {aportes.socios.map((x) => <th key={x} className="agri-th" style={{ ...thS, textAlign: "right" }}>{x}</th>)}
+                <th className="agri-th" style={{ ...thS, textAlign: "right" }} title="Admin = Socio: stock de la organización aportado antes o de períodos anteriores">Propio</th>
+                <th className="agri-th" style={{ ...thS, textAlign: "right" }}>Ingresado</th>
+                <th className="agri-th" style={{ ...thS, textAlign: "right" }} title="Consumos, gastos y ajustes negativos del período">Usado</th>
+                <th className="agri-th" style={{ ...thS, textAlign: "right" }}>Saldo</th>
+              </tr>
+            </thead>
+            <tbody>
+              {aportes.articulos.map((a, i) => {
+                const ab = !!abiertosAp[a.artKey];
+                return (
+                  <React.Fragment key={a.artKey}>
+                    {(i === 0 || aportes.articulos[i - 1].familia !== a.familia) && (
+                      <tr style={{ background: "rgba(75,107,58,0.10)" }}>
+                        <td colSpan={nColsAp} className="agri-td" style={{ fontSize: 11, fontWeight: 700, padding: "6px 10px", textTransform: "uppercase", letterSpacing: "0.02em" }}>{a.familia}</td>
+                      </tr>
+                    )}
+                    <tr className="agri-tr" onClick={() => toggleAp(a.artKey)} style={{ cursor: "pointer", background: ab ? "rgba(184,132,46,0.12)" : undefined }}>
+                      <td className="agri-td" style={{ color: "var(--ink-soft)", padding: "8px 4px 8px 10px" }}>{ab ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
+                      <td className="agri-td" style={{ fontSize: 12 }}>{a.art} <span style={{ color: "var(--ink-soft)", fontSize: 11 }}>{a.un}</span>
+                        <div style={{ fontSize: 10, color: "var(--ink-soft)" }}>{a.aportes.length} {a.aportes.length === 1 ? "ingreso" : "ingresos"}</div>
+                      </td>
+                      {aportes.socios.map((x) => <React.Fragment key={x}>{celdaQ(a.socios[x] || 0, "var(--green)")}</React.Fragment>)}
+                      {celdaQ(a.propio, "var(--ink)")}
+                      <td className="agri-td" style={{ ...tdR, fontSize: 12, fontWeight: 600 }}>{fmtQ(a.ingresado)}</td>
+                      {celdaQ(a.usado, "var(--rust)")}
+                      <td className="agri-td" style={{ ...tdR, fontWeight: 700, color: colorCant(a.saldo) }}>{fmtCant(a.saldo, a.un)}</td>
+                    </tr>
+                    {ab && (
+                      <tr>
+                        <td colSpan={nColsAp} style={{ padding: 0, background: "var(--paper)" }}>
+                          <div style={{ margin: "0 0 4px 24px", padding: 12, background: "var(--paper-raised)", borderLeft: "3px solid var(--gold)", borderRadius: "0 0 8px 8px" }}>
+                            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760, border: "1px solid var(--line)" }}>
+                              <thead><tr>{["Fecha", "Socio", "Tipo / Comprobante", "Depósito", "Proveedor / Concepto", "Cantidad"].map((h, j) => (
+                                <th key={h} className="agri-th" style={{ fontSize: 9, padding: "5px 7px", textAlign: j === 5 ? "right" : "left" }}>{h}</th>))}</tr></thead>
+                              <tbody>
+                                {a.aportes.map((r) => {
+                                  const so = socioDe(r);
+                                  return (
+                                    <tr key={r._i} className="agri-tr">
+                                      <td className="agri-td" style={{ ...tdSm, whiteSpace: "nowrap" }}>{fmtFecha(r["Fecha"]) || "—"}</td>
+                                      <td className="agri-td" style={{ ...tdSm, fontWeight: so ? 600 : 400, color: so ? "var(--green)" : "var(--ink-soft)" }}>{nombreSocio(so)}</td>
+                                      <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>{r["Tipo mov."] || etiquetaClase(r)}<div style={{ fontSize: 9, color: "var(--ink-soft)" }}>{compTxt(r)}</div></td>
+                                      <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>{r["Deposito"]}</td>
+                                      <td className="agri-td" style={{ ...tdSm, fontSize: 10 }}>{r["Persona"]}{r["Concepto"] && <div style={{ fontSize: 9, color: "var(--ink-soft)" }}>{r["Concepto"]}</div>}</td>
+                                      <td className="agri-td" style={{ ...tdSm, ...tdR, fontWeight: 600 }}>{fmtQ(r.cant)}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+              {aportes.articulos.length === 0 && <tr><td colSpan={nColsAp} className="agri-td" style={{ textAlign: "center", padding: 30, color: "var(--ink-soft)" }}>Ningún ingreso para los filtros aplicados.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+
   // Detalle de movimientos, colapsable y paginado
   const COLS_DETALLE = [["Fecha", "Fecha"], ["Tipo mov.", "Tipo mov."], ["Numero", "Comprob."], ["Campaña", "Campaña"], ["Articulo", "Artículo"], ["Deposito", "Depósito"], ["Concepto", "Concepto / OTA"], ["Persona", "Persona"], ["cant", "Cantidad"]];
   const tablaDetalle = (
@@ -1115,7 +1301,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const modoMovil = useModoMovil();
   const pdfMovil = usePdfMovil(exportarPDF);
   const [filtrosMovil, setFiltrosMovil] = useState(false);
-  const nFiltrosMovil = [deposito, familia, admin, tipoMov].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0) + (desde && conDesde ? 1 : 0) + (hasta ? 1 : 0);
+  const nFiltrosMovil = [deposito, familia, admin, tipoMov].filter((v) => v !== "Todos").length + (buscar.trim() ? 1 : 0) + (desde && conDesde ? 1 : 0) + (hasta ? 1 : 0) + (socio !== "Todos" ? 1 : 0);
   const familiasMovil = useMemo(() => {
     const m = new Map();
     articulos.forEach((a) => { if (!m.has(a.familia)) m.set(a.familia, []); m.get(a.familia).push(a); });
@@ -1124,10 +1310,10 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
   const vistaMovil = (
     <div className="mv">
       <MCabecera meta={meta} modosPdf={modosPdfMovil(MODOS_PDF_STOCK)} onPdf={pdfMovil.pedir}
-        nota={vista === "recepcion" ? `hasta ${fmtFecha(fechaRef)}` : vista === "periodo" ? `del ${periodoTxt}` : `stock al ${fmtFecha(fechaRef)}`}
+        nota={vista === "recepcion" ? `hasta ${fmtFecha(fechaRef)}` : vista === "periodo" ? `del ${periodoTxt}` : vista === "aportes" ? `del ${aportesTxt}` : `stock al ${fmtFecha(fechaRef)}`}
         filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
       <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0}
-        onLimpiar={() => { setDeposito("Todos"); setFamilia("Todos"); setAdmin("Todos"); setBuscar(""); setTipoMov("Todos"); setDesde(""); setHasta(""); }}>
+        onLimpiar={() => { setDeposito("Todos"); setFamilia("Todos"); setAdmin("Todos"); setBuscar(""); setTipoMov("Todos"); setSocio("Todos"); setDesde(""); setHasta(""); }}>
         <MCampoFiltro label="Depósito">
           <select className="agri-select" value={deposito} onChange={(e) => setDeposito(e.target.value)}>
             <option value="Todos">Todos los depósitos</option>
@@ -1140,7 +1326,14 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
             {familias.map((f) => <option key={f} value={f}>{f}</option>)}
           </select>
         </MCampoFiltro>
-        {vista !== "periodo" && <MCampoFiltro label={vista === "recepcion" ? "Recepción" : "Movimiento"}>
+        {vista === "aportes" && <MCampoFiltro label="Socio">
+          <select className="agri-select" value={socio} onChange={(e) => setSocio(e.target.value)}>
+            <option value="Todos">Todos los socios</option>
+            {sociosLista.map((x) => <option key={x} value={x}>{x}</option>)}
+            <option value="">Propio (organización)</option>
+          </select>
+        </MCampoFiltro>}
+        {vista !== "periodo" && vista !== "aportes" && <MCampoFiltro label={vista === "recepcion" ? "Recepción" : "Movimiento"}>
           <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}>
             <option value="Todos">{vista === "recepcion" ? "Todas las recepciones" : "Todos los movimientos"}</option>
             {tiposMov.map((t) => <option key={t} value={t}>{t}</option>)}
@@ -1152,9 +1345,29 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
           <input className="agri-input" placeholder="Artículo, comprobante, concepto…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
         </MCampoFiltro>
       </MPanelFiltros>
-      <MSegmento opciones={VISTAS.map(([k, l]) => [k, k === "recepcion" ? "Recepción" : l])} valor={vista} onChange={setVista} />
+      <MSegmento chico opciones={VISTAS.map(([k, l]) => [k, k === "recepcion" ? "Recepción" : l])} valor={vista} onChange={setVista} />
       {tipos.length > 1 && <MChips valor={tipo} onChange={setTipo} opciones={[["Todos", "Todos"], ...tipos.map((t) => [t, t])]} />}
-      {vista === "periodo" ? (<>
+      {vista === "aportes" ? (<>
+        <MKpis>
+          <MKpi label="Socios que aportaron" valor={fmtNum(aportes.socios.length)} sub={`${fmtNum(aportes.nAportes)} aportes`} />
+          <MKpi label="Ingresos propios" valor={fmtNum(aportes.nPropios)} sub="Admin = Socio" />
+        </MKpis>
+        {aportes.porSocio.length > 0 && <MTarjeta titulo="Por socio" sub="Tocá un socio para ver sólo sus aportes.">
+          <MLista items={aportes.porSocio.map((x) => ({
+            key: x.socio || "(propio)", titulo: <span onClick={() => setSocio(socio === x.socio ? "Todos" : x.socio)} style={{ color: socio === x.socio ? "var(--gold)" : undefined }}>{nombreSocio(x.socio)}</span>,
+            sub: `${fmtNum(x.arts)} ${x.arts === 1 ? "artículo" : "artículos"} · último ${fmtFecha(x.ultimo) || "—"}`, valor: `${fmtNum(x.n)} ${x.n === 1 ? "aporte" : "aportes"}`,
+          }))} />
+        </MTarjeta>}
+        <MTarjeta titulo="Aportes por artículo" sub={`Del ${aportesTxt}. Tocá un artículo para ver cada aporte.`}>
+          <MLista limite={20} textoMas="Ver todos los artículos" vacio="Sin ingresos" items={aportes.articulos.map((a) => ({
+            key: a.artKey, titulo: a.art,
+            sub: [...aportes.socios.filter((x) => a.socios[x] > 0.005).map((x) => `${x} ${fmtQ(a.socios[x])}`), a.propio > 0.005 ? `propio ${fmtQ(a.propio)}` : ""].filter(Boolean).join(" · "),
+            valor: fmtCant(a.ingresado, a.un), valorSub: <span style={{ color: colorCant(a.saldo) }}>saldo {fmtQ(a.saldo)}</span>,
+            contenido: () => <MFilas filas={a.aportes.map((r) => [`${fmtFecha(r["Fecha"])} · ${nombreSocio(socioDe(r))}`, fmtQ(r.cant),
+              [r["Tipo mov."], compTxt(r), r["Deposito"], r["Persona"]].filter(Boolean).join(" · ")])} />,
+          }))} />
+        </MTarjeta>
+      </>) : vista === "periodo" ? (<>
         <MKpis>
           <MKpi label="Artículos" valor={fmtNum(periodo.articulos.length)} sub="con stock o movimientos" />
           <MKpi label="Movimientos" valor={fmtNum(periodo.nMovs)} sub={`${fmtNum(periodo.depositos)} depósitos`} />
@@ -1282,13 +1495,20 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
                 <option value="Todos">Todas las familias</option>
                 {familias.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
-              {vista !== "periodo" && <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}
+              {vista === "aportes" && (
+                <select className="agri-select" value={socio} onChange={(e) => setSocio(e.target.value)} title="Socio que aportó (Propio = Admin y Socio iguales)">
+                  <option value="Todos">Todos los socios</option>
+                  {sociosLista.map((x) => <option key={x} value={x}>{x}</option>)}
+                  <option value="">Propio (organización)</option>
+                </select>
+              )}
+              {vista !== "periodo" && vista !== "aportes" && <select className="agri-select" value={tipoMov} onChange={(e) => setTipoMov(e.target.value)}
                 title={vista === "recepcion" ? "Tipo de recepción" : "Muestra los artículos y movimientos de ese tipo; los saldos siguen completos"}>
                 <option value="Todos">{vista === "recepcion" ? "Todas las recepciones" : "Todos los movimientos"}</option>
                 {tiposMov.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>}
               {conDesde && (
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }} title={vista === "periodo" ? "Inicio del período. Vacío = desde la apertura." : "Recepciones desde esa fecha"}>Desde
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-soft)" }} title={vista === "recepcion" ? "Recepciones desde esa fecha" : "Inicio del período. Vacío = desde la apertura."}>Desde
                   <input className="agri-input" type="date" value={desde} min={fechaMin} max={hasta || fechaMax} onChange={(e) => setDesde(e.target.value)} />
                 </label>
               )}
@@ -1302,7 +1522,7 @@ export default function DashboardStock({ slug, isAdmin, cloudDb, onLogout, clien
           </div>
 
           {tarjetaAvisos}
-          {vista === "recepcion" ? vistaRecepcion : vista === "periodo" ? vistaPeriodo : vistaExistencias}
+          {vista === "recepcion" ? vistaRecepcion : vista === "periodo" ? vistaPeriodo : vista === "aportes" ? vistaAportes : vistaExistencias}
           {tablaDetalle}
         </>
       )}
