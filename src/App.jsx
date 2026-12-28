@@ -8,6 +8,7 @@ import DashboardProduccion from "./DashboardProduccion.jsx";
 import DashboardCultivos from "./DashboardCultivos.jsx";
 import DashboardCostos from "./DashboardCostos.jsx";
 import DashboardStock from "./DashboardStock.jsx";
+import DashboardLluvias from "./DashboardLluvias.jsx";
 import { NOMBRE_APP, SUBTITULO_APP, TITULO_APP, LOGO_DATA_URL } from "./marca.js";
 import { PdfMenu, generarPDF, filaGrupo, filaTotal, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
@@ -174,6 +175,7 @@ function ClienteDashboard({ slug, user, rol }) {
     { key: "cultivos",   label: "Cultivos" },
     { key: "costos",     label: "Labores y Costos" },
     { key: "stock",      label: "Stock de Insumos" },
+    { key: "lluvias",    label: "Lluvias" },
     { key: "produccion", label: "Producción" },
   ];
 
@@ -200,7 +202,7 @@ function ClienteDashboard({ slug, user, rol }) {
 
   // Encabezado opcional que manda Gorrión con cada dashboard (p.ej. la campaña): se lee sólo
   // clientes/<slug>/<nodo>/encabezado del dashboard activo, sin bajar los datos.
-  const NODO_DASH = { costos: "costos", produccion: "produccion", cultivos: "cultivos", stock: "stock" };
+  const NODO_DASH = { costos: "costos", produccion: "produccion", cultivos: "cultivos", stock: "stock", lluvias: "lluvias" };
   const [encabezado, setEncabezado] = useState(null);
   useEffect(() => {
     setEncabezado(null);
@@ -261,6 +263,8 @@ function ClienteDashboard({ slug, user, rol }) {
       <MAvisoCompleto />
       {dashKey === "produccion"
         ? <DashboardProduccion slug={slug} isAdmin={isAdmin} cloudDb={cloudDb} clienteNombre={clienteNombre} onLogout={cloudAuth ? () => signOut(cloudAuth) : null} />
+        : dashKey === "lluvias"
+        ? <DashboardLluvias slug={slug} isAdmin={isAdmin} cloudDb={cloudDb} clienteNombre={clienteNombre} onLogout={cloudAuth ? () => signOut(cloudAuth) : null} />
         : dashKey === "stock"
         ? <DashboardStock slug={slug} isAdmin={isAdmin} cloudDb={cloudDb} clienteNombre={clienteNombre} onLogout={cloudAuth ? () => signOut(cloudAuth) : null} />
         : dashKey === "cultivos"
@@ -326,6 +330,7 @@ const DASH_PORTAL = [
   { key: "cultivos",   label: "Cultivos",   nodo: "cultivos" },
   { key: "costos",     label: "Labores y Costos", nodo: "costos" },
   { key: "stock",      label: "Stock de Insumos", nodo: "stock" },
+  { key: "lluvias",    label: "Lluvias", nodo: "lluvias" },
   { key: "produccion", label: "Producción", nodo: "produccion" },
 ];
 const NODOS_DATOS = DASH_PORTAL.map((d) => d.nodo);
