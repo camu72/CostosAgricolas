@@ -1,27 +1,28 @@
 import React, { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import * as XLSX from "xlsx";
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList,
+  BarChart, Bar, Line, ComposedChart, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList, Legend,
 } from "recharts";
 import {
-  Upload, RefreshCw, FileSpreadsheet, AlertCircle, Trash2, ChevronDown, ChevronUp, ChevronRight,
+  Upload, RefreshCw, FileSpreadsheet, AlertCircle, Trash2, ChevronDown, ChevronUp,
   Download, Cloud, CloudOff, LogOut,
 } from "lucide-react";
 import { ref as dbRef, onValue, set as dbSet } from "firebase/database";
 import { PdfMenu, generarPDF, filaGrupo, filaTotal, MODOS_PDF } from "./pdfExport.jsx";
 import { leerFilasArchivo, validarColumnas, leerEncabezado, ACCEPT_ARCHIVOS } from "./lectorArchivo.js";
-import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MChips, MKpis, MKpi, MTarjeta, MBarras, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
+import { useModoMovil, usePdfMovil, LienzoPdf, modosPdfMovil, MCabecera, MSegmento, MKpis, MKpi, MTarjeta, MBarras, MLista, MFilas, MPanelFiltros, MCampoFiltro, MVerCompleto } from "./movil.jsx";
 
 // ---------------------------------------------------------------------------
 // Lluvias: registros de pluviómetros (prueba, 28/12/2026, con el Excel "Lluvias.xlsx" del usuario).
 // Una fila por lectura: Fecha, Pluviometro, Ubicación, Milim. Una lectura con 0 mm = se leyó y no llovió.
 // Se guarda en clientes/<slug>/lluvias, como los demás tableros (JSON o Excel, primera hoja).
-// Cálculos:
-//   - acumulado de un pluviómetro = suma de sus milímetros en el período elegido;
-//   - lluvia de una ubicación = promedio de sus pluviómetros con lecturas (en el mes, o en el período);
-//   - fecha de referencia = la última lectura de todos los datos: desde ahí se cuentan los días sin
-//     lluvia y los días sin datos de cada pluviómetro.
-// ---------------------------------------------------------------------------
+// Presentación (28/12/2026, pedido del usuario: "los promedios entre pluviómetros no van"):
+//   - cada pluviómetro se mira solo: nunca se promedian pluviómetros ni ubicaciones;
+//   - campaña agrícola = 1 de julio a 30 de junio (2025/26 = jul-2025 a jun-2026);
+//   - por pluviómetro: planilla diaria (días × meses), lluvia por mes y acumulado de la campaña,
+//     comparada con la campaña anterior del mismo pluviómetro cuando hay datos;
+//   - comparativo: una fila por pluviómetro, sus milímetros por mes y el total de la campaña.
+// // ---------------------------------------------------------------------------
 export const NODO_LLUVIAS = "lluvias";
 const STORAGE_KEY = "lluvias-gorrion-v1";
 const COLS = ["Fecha", "Pluviometro", "Ubicación", "Milim."];
@@ -62,12 +63,14 @@ const filasDesdePayload = (p) => p.rows.map((arr) => { const o = {}; p.columns.f
 const fmtNum = (n, d = 0) => new Intl.NumberFormat("es-AR", { maximumFractionDigits: d, minimumFractionDigits: d }).format(n || 0);
 const fmtMm = (n) => `${fmtNum(n)} mm`;
 const fmtDate = (iso) => { if (!iso) return ""; const [y, m, d] = iso.split("-"); return `${d}/${m}/${y}`; };
-const fmtDateCorta = (iso) => { if (!iso) return ""; const [, m, d] = iso.split("-"); return `${d}/${m}`; };
 const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 const mesLabel = (ym) => { const [y, m] = ym.split("-"); return `${MESES[+m - 1]} ${y.slice(2)}`; };
 const dias = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);   // b - a, en días
+// Campaña agrícola (julio a junio) de una fecha yyyy-mm-dd: "2025/26"
+const campanaDe = (f) => { const y = +f.slice(0, 4), m = +f.slice(5, 7); const i = m >= 7 ? y : y - 1; return `${i}/${String(i + 1).slice(2)}`; };
+const mesesCampana = (c) => { const i = +c.slice(0, 4); return [7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6].map((m) => `${m >= 7 ? i : i + 1}-${String(m).padStart(2, "0")}`); };
+const campanaAnterior = (c) => { const i = +c.slice(0, 4) - 1; return `${i}/${String(i + 1).slice(2)}`; };
 const sinUbic = (u) => u || "(sin ubicación)";
-const prom = (arr) => (arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : 0);
 
 const TooltipMm = ({ active, payload, label }) => {
   if (!active || !payload || !payload.length) return null;
@@ -87,6 +90,19 @@ const EtiquetaDerecha = ({ x, y, width, height, value }) => (value ? (
   <text x={x + width + 4} y={y + height / 2} dominantBaseline="middle" fill="#2B2118" fontSize={10} fontWeight={600}>{fmtNum(value)}</text>
 ) : null);
 
+const TooltipSeries = ({ active, payload, label }) => {
+  if (!active || !payload || !payload.length) return null;
+  return (
+    <div style={{ background: "#FCFAF2", border: "1px solid #DCD2B8", borderRadius: 6, padding: "8px 10px", fontSize: 12 }}>
+      <div style={{ fontWeight: 600, marginBottom: 3 }}>{label}</div>
+      {payload.filter((p) => p.value !== null && p.value !== undefined).map((p) => (
+        <div key={p.dataKey} style={{ color: p.color }}>{p.name}: {fmtMm(p.value)}</div>
+      ))}
+    </div>
+  );
+};
+const AZUL_CLARO = "#B9D3DF";
+
 export default function DashboardLluvias({ slug, isAdmin, cloudDb, onLogout, clienteNombre }) {
   const pdfRootRef = useRef(null);
   const storageKey = `${STORAGE_KEY}-${slug}`;
@@ -101,12 +117,10 @@ export default function DashboardLluvias({ slug, isAdmin, cloudDb, onLogout, cli
   const [syncStatus, setSyncStatus] = useState(cloudDb ? "connecting" : "local");
   const fileInputRef = useRef(null);
 
+  const [vista, setVista] = useState("pluvio");        // "pluvio" | "comparar"
+  const [campana, setCampana] = useState("");
   const [ubicacion, setUbicacion] = useState("Todas");
-  const [pluvio, setPluvio] = useState("Todos");
-  const [desde, setDesde] = useState("");
-  const [hasta, setHasta] = useState("");
-  const [abiertos, setAbiertos] = useState({});        // ubicación -> abierta (tabla Pluviómetros)
-  const [pluvAbierto, setPluvAbierto] = useState(null); // pluviómetro con sus lecturas abiertas
+  const [pluvio, setPluvio] = useState("");
   const [verMovs, setVerMovs] = useState(false);
 
   // ---------- Carga ----------
@@ -149,7 +163,7 @@ export default function DashboardLluvias({ slug, isAdmin, cloudDb, onLogout, cli
       if (!normalized.length) throw new Error("no hay filas con fecha y pluviómetro");
       setRows(normalized);
       setMeta({ fileName, updatedAt: new Date().toISOString(), rowCount: normalized.length, encabezado });
-      setUbicacion("Todas"); setPluvio("Todos"); setDesde(""); setHasta("");
+      setCampana(""); setUbicacion("Todas"); setPluvio("");
       try { await persist(normalized, fileName, encabezado); }
       catch (e) { setError(`El archivo se leyó, pero no se pudo guardar en la nube (${e.code || e.message}). Sólo lo ves en este navegador.`); }
     } catch (e) {
@@ -163,166 +177,131 @@ export default function DashboardLluvias({ slug, isAdmin, cloudDb, onLogout, cli
     if (cloudDb) { try { await dbSet(dbRef(cloudDb, cloudPath), null); } catch (e) {} }
   };
 
-  // ---------- Listas y filtros ----------
-  const ubicaciones = useMemo(() => Array.from(new Set(rows.map((r) => sinUbic(r["Ubicación"])))).sort(), [rows]);
-  const pluvios = useMemo(() => Array.from(new Set(rows.filter((r) => ubicacion === "Todas" || sinUbic(r["Ubicación"]) === ubicacion).map((r) => r["Pluviometro"]))).sort(), [rows, ubicacion]);
-  useEffect(() => { if (pluvio !== "Todos" && !pluvios.includes(pluvio)) setPluvio("Todos"); }, [pluvios]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Fecha de referencia: la última lectura de todos los datos (no depende de los filtros)
+  // ---------- Campañas, ubicaciones y pluviómetros ----------
+  const campanas = useMemo(() => Array.from(new Set(rows.map((r) => campanaDe(r["Fecha"])))).sort().reverse(), [rows]);
+  const camp = campanas.includes(campana) ? campana : (campanas[0] || "");
+  const meses = useMemo(() => (camp ? mesesCampana(camp) : []), [camp]);
+  const deCamp = useMemo(() => rows.filter((r) => campanaDe(r["Fecha"]) === camp), [rows, camp]);
+  const ubicaciones = useMemo(() => Array.from(new Set(deCamp.map((r) => sinUbic(r["Ubicación"])))).sort(), [deCamp]);
+  // Pluviómetros de la campaña (con su ubicación y cantidad de lecturas), filtrados por ubicación
+  const pluvios = useMemo(() => {
+    const m = new Map();
+    deCamp.forEach((r) => {
+      if (!m.has(r["Pluviometro"])) m.set(r["Pluviometro"], { pluvio: r["Pluviometro"], ubic: sinUbic(r["Ubicación"]), n: 0 });
+      m.get(r["Pluviometro"]).n += 1;
+    });
+    return Array.from(m.values()).filter((p) => ubicacion === "Todas" || p.ubic === ubicacion)
+      .sort((a, b) => a.ubic.localeCompare(b.ubic) || a.pluvio.localeCompare(b.pluvio));
+  }, [deCamp, ubicacion]);
+  // Pluviómetro elegido: el que eligió el usuario o, si no está en la lista, el que más lecturas tiene
+  const pl = pluvios.some((p) => p.pluvio === pluvio) ? pluvio
+    : (pluvios.slice().sort((a, b) => b.n - a.n)[0]?.pluvio || "");
+  const ubicDe = (p) => pluvios.find((x) => x.pluvio === p)?.ubic || "";
+  // Última lectura de todos los datos: para marcar pluviómetros atrasados
   const fechaRef = useMemo(() => rows.reduce((m, r) => (r["Fecha"] > m ? r["Fecha"] : m), ""), [rows]);
 
-  const filtered = useMemo(() => rows.filter((r) => {
-    if (ubicacion !== "Todas" && sinUbic(r["Ubicación"]) !== ubicacion) return false;
-    if (pluvio !== "Todos" && r["Pluviometro"] !== pluvio) return false;
-    if (desde && r["Fecha"] < desde) return false;
-    if (hasta && r["Fecha"] > hasta) return false;
-    return true;
-  }), [rows, ubicacion, pluvio, desde, hasta]);
-
-  // ---------- Pluviómetros (agrupados por ubicación) ----------
-  const porPluvio = useMemo(() => {
-    const m = new Map();
-    filtered.forEach((r) => {
-      const k = r["Pluviometro"];
-      if (!m.has(k)) m.set(k, { pluvio: k, ubic: sinUbic(r["Ubicación"]), lecturas: [], mm: 0, diasLluvia: 0, ultLectura: "", ultLluvia: "", mmUlt: 0, max: 0, fMax: "" });
-      const p = m.get(k);
-      const mm = r["Milim."];
-      p.lecturas.push(r); p.mm += mm;
-      if (r["Fecha"] > p.ultLectura) p.ultLectura = r["Fecha"];
-      if (mm > 0) {
-        p.diasLluvia += 1;
-        if (r["Fecha"] > p.ultLluvia) { p.ultLluvia = r["Fecha"]; p.mmUlt = mm; }
-        else if (r["Fecha"] === p.ultLluvia) p.mmUlt += mm;
-        if (mm > p.max) { p.max = mm; p.fMax = r["Fecha"]; }
-      }
-    });
-    return Array.from(m.values()).map((p) => ({
-      ...p,
-      lecturas: p.lecturas.sort((a, b) => b["Fecha"].localeCompare(a["Fecha"])),
-      diasSinLluvia: p.ultLluvia ? dias(p.ultLluvia, fechaRef) : null,
-      diasSinDatos: dias(p.ultLectura, fechaRef),
-    })).sort((a, b) => a.ubic.localeCompare(b.ubic) || a.pluvio.localeCompare(b.pluvio));
-  }, [filtered, fechaRef]);
-
-  const porUbic = useMemo(() => {
-    const m = new Map();
-    porPluvio.forEach((p) => { if (!m.has(p.ubic)) m.set(p.ubic, []); m.get(p.ubic).push(p); });
-    return Array.from(m.entries()).map(([ubic, ps]) => ({
-      ubic, pluvios: ps, mm: prom(ps.map((p) => p.mm)),
-      lecturas: ps.reduce((s, p) => s + p.lecturas.length, 0),
-      ultLluvia: ps.reduce((u, p) => (p.ultLluvia > u ? p.ultLluvia : u), ""),
-      ultLectura: ps.reduce((u, p) => (p.ultLectura > u ? p.ultLectura : u), ""),
-    }));
-  }, [porPluvio]);
-
-  // ---------- Meses (columnas de la planilla y gráfico) ----------
-  const meses = useMemo(() => {
-    const s = Array.from(new Set(filtered.map((r) => r["Fecha"].slice(0, 7)))).sort();
-    if (!s.length) return [];
-    const out = []; let [y, mo] = s[0].split("-").map(Number);
-    const fin = s[s.length - 1];
-    for (let ym = s[0]; ym <= fin; ) { out.push(ym); mo += 1; if (mo > 12) { mo = 1; y += 1; } ym = `${y}-${String(mo).padStart(2, "0")}`; }
-    return out;
-  }, [filtered]);
-  // mm por pluviómetro y mes (null = sin lecturas ese mes)
-  const mesPluvio = useMemo(() => {
-    const m = new Map();
-    filtered.forEach((r) => {
-      const k = `${r["Pluviometro"]}|${r["Fecha"].slice(0, 7)}`;
-      m.set(k, (m.get(k) || 0) + r["Milim."]);
-    });
-    return m;
-  }, [filtered]);
-  const mmMes = (pl, ym) => (mesPluvio.has(`${pl}|${ym}`) ? mesPluvio.get(`${pl}|${ym}`) : null);
-  // Lluvia del mes: promedio de los pluviómetros con lecturas ese mes
-  const lluviaMensual = useMemo(() => meses.map((ym) => {
-    const vals = porPluvio.map((p) => mmMes(p.pluvio, ym)).filter((v) => v !== null);
-    return { ym, label: mesLabel(ym), mm: Math.round(prom(vals)), nota: vals.length ? `promedio de ${vals.length} ${vals.length === 1 ? "pluviómetro" : "pluviómetros"}` : "sin lecturas" };
-  }), [meses, porPluvio, mesPluvio]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Lluvias por fecha: promedio de los pluviómetros que leyeron ese día
-  const lluviaDiaria = useMemo(() => {
-    const m = new Map();
-    filtered.forEach((r) => { if (!m.has(r["Fecha"])) m.set(r["Fecha"], []); m.get(r["Fecha"]).push(r["Milim."]); });
-    return Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([f, v]) => ({ f, label: fmtDateCorta(f), titulo: fmtDate(f), mm: Math.round(prom(v)), max: Math.max(...v), n: v.length, nota: `promedio de ${v.length} ${v.length === 1 ? "lectura" : "lecturas"} · máx. ${fmtNum(Math.max(...v))} mm` }))
-      .filter((d) => d.max > 0);
-  }, [filtered]);
-
-  // ---------- KPIs ----------
-  const kpis = useMemo(() => {
-    const conLluvia = filtered.filter((r) => r["Milim."] > 0);
-    const ultFecha = conLluvia.reduce((m, r) => (r["Fecha"] > m ? r["Fecha"] : m), "");
-    const delDia = conLluvia.filter((r) => r["Fecha"] === ultFecha);
-    const mayor = conLluvia.reduce((m, r) => (!m || r["Milim."] > m["Milim."] ? r : m), null);
-    const acum = [...porPluvio].sort((a, b) => b.mm - a.mm);
+  // ---------- Un pluviómetro ----------
+  const resumenPluvio = useCallback((p, c) => {
+    const lect = rows.filter((r) => r["Pluviometro"] === p && campanaDe(r["Fecha"]) === c).sort((a, b) => a["Fecha"].localeCompare(b["Fecha"]));
+    const porDia = new Map();   // fecha -> mm (suma si hay dos lecturas el mismo día)
+    lect.forEach((r) => porDia.set(r["Fecha"], (porDia.get(r["Fecha"]) || 0) + r["Milim."]));
+    const porMes = new Map();
+    lect.forEach((r) => porMes.set(r["Fecha"].slice(0, 7), (porMes.get(r["Fecha"].slice(0, 7)) || 0) + r["Milim."]));
+    const lluvias = Array.from(porDia.entries()).filter(([, v]) => v > 0);
+    const ult = lluvias[lluvias.length - 1];
+    const mayor = lluvias.reduce((m, x) => (!m || x[1] > m[1] ? x : m), null);
     return {
-      ultFecha, ultProm: prom(delDia.map((r) => r["Milim."])), ultN: delDia.length,
-      mayor, diasConLluvia: new Set(conLluvia.map((r) => r["Fecha"])).size,
-      acumMax: acum[0], acumMin: acum[acum.length - 1],
-      sinDatos: porPluvio.filter((p) => p.diasSinDatos > DIAS_SIN_DATOS_AVISO).length,
+      lect, porDia, porMes, total: lect.reduce((s, r) => s + r["Milim."], 0), diasLluvia: lluvias.length,
+      ultLluvia: ult ? { f: ult[0], mm: ult[1] } : null, mayor: mayor ? { f: mayor[0], mm: mayor[1] } : null,
+      primera: lect[0]?.["Fecha"] || "", ultLectura: lect[lect.length - 1]?.["Fecha"] || "",
     };
-  }, [filtered, porPluvio]);
-  const acumuladoPorPluvio = useMemo(() => [...porPluvio].sort((a, b) => b.mm - a.mm)
-    .map((p) => ({ name: p.pluvio, mm: p.mm, titulo: `${p.pluvio} · ${p.ubic}`, nota: `${p.lecturas.length} lecturas · última ${fmtDate(p.ultLectura)}` })), [porPluvio]);
+  }, [rows]);
+  const res = useMemo(() => (pl ? resumenPluvio(pl, camp) : null), [pl, camp, resumenPluvio]);
+  const campAnt = camp ? campanaAnterior(camp) : "";
+  const resAnt = useMemo(() => (pl && campanas.includes(campAnt) ? resumenPluvio(pl, campAnt) : null), [pl, campAnt, campanas, resumenPluvio]);
+  const hayAnt = !!resAnt && resAnt.lect.length > 0;
+
+  // Mes hasta el que llegan los datos de la campaña (para no dibujar el acumulado en meses futuros)
+  const ultimoMes = res?.ultLectura ? res.ultLectura.slice(0, 7) : "";
+  const serieMensual = useMemo(() => {
+    if (!res) return [];
+    let acum = 0, acumAnt = 0;
+    return meses.map((ym, i) => {
+      const v = res.porMes.get(ym) ?? null;
+      const ymAnt = resAnt ? mesesCampana(campAnt)[i] : null;
+      const vAnt = resAnt ? (resAnt.porMes.get(ymAnt) ?? null) : null;
+      acum += v || 0; acumAnt += vAnt || 0;
+      const futuro = !ultimoMes || ym > ultimoMes || ym < res.primera.slice(0, 7);   // sin acumulado antes de la primera lectura ni después de la última
+      return { ym, label: mesLabel(ym).split(" ")[0], mm: v, mmAnt: hayAnt ? vAnt : null, acum: futuro ? null : acum, acumAnt: hayAnt ? acumAnt : null };
+    });
+  }, [res, resAnt, meses, campAnt, ultimoMes, hayAnt]);
+
+  // ---------- Comparativo entre pluviómetros (sin promedios) ----------
+  const comparativo = useMemo(() => pluvios.map((p) => {
+    const r = resumenPluvio(p.pluvio, camp);
+    return { ...p, ...r, atraso: r.ultLectura ? dias(r.ultLectura, fechaRef) : null };
+  }), [pluvios, camp, resumenPluvio, fechaRef]);
+  const porUbicComp = useMemo(() => {
+    const m = new Map();
+    comparativo.forEach((p) => { if (!m.has(p.ubic)) m.set(p.ubic, []); m.get(p.ubic).push(p); });
+    return Array.from(m.entries()).map(([ubic, ps]) => ({ ubic, pluvios: ps }));
+  }, [comparativo]);
+  const mesesConDatos = useMemo(() => meses.filter((ym) => comparativo.some((p) => p.porMes.has(ym))), [meses, comparativo]);
 
   // ---------- Exportar y PDF ----------
+  const filaDiaria = (ms, porDia) => Array.from({ length: 31 }, (_, i) => i + 1).map((d) => ms.map((ym) => {
+    const [y, m] = ym.split("-").map(Number);
+    if (d > new Date(Date.UTC(y, m, 0)).getUTCDate()) return null;          // el mes no tiene ese día
+    const v = porDia.get(`${ym}-${String(d).padStart(2, "0")}`);
+    return v === undefined ? "" : v;
+  }));
   const exportar = () => {
     const wb = XLSX.utils.book_new();
-    const det = [...filtered].sort((a, b) => a["Fecha"].localeCompare(b["Fecha"]) || a["Pluviometro"].localeCompare(b["Pluviometro"]))
-      .map((r) => ({ Fecha: fmtDate(r["Fecha"]), Pluviometro: r["Pluviometro"], "Ubicación": r["Ubicación"], "Milim.": r["Milim."] }));
-    const res = porPluvio.map((p) => ({
-      "Ubicación": p.ubic, Pluviometro: p.pluvio, Lecturas: p.lecturas.length, "Días con lluvia": p.diasLluvia, "Acumulado (mm)": p.mm,
-      "Última lluvia": fmtDate(p.ultLluvia), "Mm última lluvia": p.mmUlt || "", "Días sin lluvia": p.diasSinLluvia ?? "",
-      "Última lectura": fmtDate(p.ultLectura), "Días sin datos": p.diasSinDatos,
-    }));
-    const mes = porPluvio.map((p) => {
+    if (res) {
+      const dia = filaDiaria(meses, res.porDia).map((fila, i) => {
+        const o = { "Día": i + 1 }; meses.forEach((ym, j) => { o[mesLabel(ym)] = fila[j] === null ? "" : fila[j]; }); return o;
+      });
+      const tot = { "Día": "Total" }; meses.forEach((ym) => { tot[mesLabel(ym)] = res.porMes.get(ym) ?? ""; });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([...dia, tot]), `Planilla ${pl}`.slice(0, 31));
+    }
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(comparativo.map((p) => {
       const o = { "Ubicación": p.ubic, Pluviometro: p.pluvio };
-      meses.forEach((ym) => { const v = mmMes(p.pluvio, ym); o[mesLabel(ym)] = v === null ? "" : v; });
-      o.Total = p.mm; return o;
-    });
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(res), "Pluviómetros");
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mes), "Por mes");
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(det), "Lecturas");
-    XLSX.writeFile(wb, `lluvias_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      meses.forEach((ym) => { o[mesLabel(ym)] = p.porMes.get(ym) ?? ""; });
+      o["Total campaña"] = p.total; o["Días con lluvia"] = p.diasLluvia; o["Lecturas"] = p.lect.length; o["Última lectura"] = fmtDate(p.ultLectura);
+      return o;
+    })), "Comparativo");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([...deCamp].sort((a, b) => a["Fecha"].localeCompare(b["Fecha"]) || a["Pluviometro"].localeCompare(b["Pluviometro"]))
+      .map((r) => ({ Fecha: fmtDate(r["Fecha"]), Pluviometro: r["Pluviometro"], "Ubicación": r["Ubicación"], "Milim.": r["Milim."] }))), "Lecturas");
+    XLSX.writeFile(wb, `lluvias_${camp.replace("/", "-")}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   const exportarPDF = async (modo) => {
-    const filtros = [];
+    const filtros = [["Campaña", `${camp} (julio a junio)`]];
+    if (vista === "pluvio" && pl) filtros.push(["Pluviómetro", `${pl} · ${ubicDe(pl)}`]);
     if (ubicacion !== "Todas") filtros.push(["Ubicación", ubicacion]);
-    if (pluvio !== "Todos") filtros.push(["Pluviómetro", pluvio]);
-    if (desde) filtros.push(["Desde", fmtDate(desde)]);
-    if (hasta) filtros.push(["Hasta", fmtDate(hasta)]);
     const sangria = (t) => ({ content: t, styles: { cellPadding: { top: 1.4, bottom: 1.4, left: 6, right: 1.4 } } });
-    await generarPDF({
-      modo, titulo: "Lluvias", cliente: clienteNombre || slug, filtros, root: pdfRootRef.current, archivo: "Lluvias", encabezado: meta?.encabezado,
-      tablas: [
-        {
-          titulo: "Pluviómetros", nota: `Acumulado del período. Días sin lluvia y sin datos, contados hasta ${fmtDate(fechaRef)} (última lectura de todos los datos). Ubicación: promedio de sus pluviómetros.`,
-          head: ["Ubicación / Pluviómetro", "Lecturas", "Días c/lluvia", "Acumulado", "Última lluvia", "Días s/lluvia", "Última lectura", "Días s/datos"],
-          align: [null, "right", "right", "right", "right", "right", "right", "right"],
-          body: porUbic.flatMap((u) => [
-            filaGrupo(u.ubic, 3, [fmtMm(u.mm), fmtDate(u.ultLluvia), "", fmtDate(u.ultLectura), ""]),
-            ...u.pluvios.map((p) => [sangria(p.pluvio), fmtNum(p.lecturas.length), fmtNum(p.diasLluvia), { content: fmtMm(p.mm), styles: { fontStyle: "bold" } },
-              p.ultLluvia ? `${fmtDate(p.ultLluvia)} · ${fmtNum(p.mmUlt)} mm` : "-", p.diasSinLluvia ?? "-", fmtDate(p.ultLectura), fmtNum(p.diasSinDatos)]),
-          ]),
-        },
-        {
-          titulo: "Lluvia por mes (mm)", nota: "Vacío: el pluviómetro no tiene lecturas ese mes.",
-          head: ["Pluviómetro", ...meses.map(mesLabel), "Total"], align: [null, ...meses.map(() => "right"), "right"],
-          body: [
-            ...porUbic.flatMap((u) => [
-              filaGrupo(u.ubic, meses.length + 2, []),
-              ...u.pluvios.map((p) => [sangria(p.pluvio), ...meses.map((ym) => { const v = mmMes(p.pluvio, ym); return v === null ? "" : fmtNum(v); }), { content: fmtNum(p.mm), styles: { fontStyle: "bold" } }]),
-            ]),
-            filaTotal(["Promedio", ...lluviaMensual.map((m) => fmtNum(m.mm)), fmtNum(lluviaMensual.reduce((s, m) => s + m.mm, 0))]),
-          ],
-        },
+    const mm0 = (v) => (v === null || v === undefined || v === "" ? "" : fmtNum(v));
+    const tablas = [];
+    if (res) tablas.push({
+      titulo: `Planilla de lluvias · ${pl} (${ubicDe(pl)})`, nota: "Milímetros por día. Vacío: sin lectura.",
+      head: ["Día", ...meses.map((ym) => mesLabel(ym))], align: [null, ...meses.map(() => "right")],
+      body: [
+        ...filaDiaria(meses, res.porDia).map((fila, i) => [String(i + 1), ...fila.map((v) => (v === null ? "-" : v === "" ? "" : fmtNum(v)))]),
+        filaTotal(["Total", ...meses.map((ym) => mm0(res.porMes.get(ym)))]),
+        filaTotal(["Acumulado", ...serieMensual.map((s) => mm0(s.acum))]),
       ],
     });
+    tablas.push({
+      titulo: `Comparativo entre pluviómetros · campaña ${camp}`, nota: "Milímetros de cada pluviómetro por mes y total de la campaña. Vacío: sin lecturas ese mes.",
+      head: ["Pluviómetro", ...mesesConDatos.map(mesLabel), "Total", "Días c/lluvia", "Última lectura"],
+      align: [null, ...mesesConDatos.map(() => "right"), "right", "right", "right"],
+      body: porUbicComp.flatMap((u) => [
+        filaGrupo(u.ubic, mesesConDatos.length + 4, []),
+        ...u.pluvios.map((p) => [sangria(p.pluvio), ...mesesConDatos.map((ym) => mm0(p.porMes.get(ym))), { content: fmtNum(p.total), styles: { fontStyle: "bold" } }, fmtNum(p.diasLluvia), fmtDate(p.ultLectura)]),
+      ]),
+    });
+    await generarPDF({ modo, titulo: "Lluvias", cliente: clienteNombre || slug, filtros, root: pdfRootRef.current, archivo: "Lluvias", encabezado: meta?.encabezado, tablas });
   };
-
-  const hayFiltros = ubicacion !== "Todas" || pluvio !== "Todos" || desde || hasta;
-  const limpiar = () => { setUbicacion("Todas"); setPluvio("Todos"); setDesde(""); setHasta(""); };
 
   // ---------- Sub-encabezado ----------
   const subHeader = (
@@ -352,65 +331,82 @@ export default function DashboardLluvias({ slug, isAdmin, cloudDb, onLogout, cli
     </div>
   );
 
-  const celdaDias = (n, aviso) => (n === null || n === undefined ? <span style={{ color: "var(--ink-soft)" }}>—</span>
-    : <span style={{ color: aviso && n > DIAS_SIN_DATOS_AVISO ? "var(--rust)" : undefined, fontWeight: aviso && n > DIAS_SIN_DATOS_AVISO ? 600 : undefined }}>{fmtNum(n)}</span>);
+  const kpi = (label, valor, sub, color) => (
+    <div className="agri-card" style={{ padding: 14 }}>
+      <div className="agri-kpi-label">{label}</div>
+      <div className="agri-kpi-value" style={{ color }}>{valor}</div>
+      {sub && <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 4 }}>{sub}</div>}
+    </div>
+  );
+  const difAnt = hayAnt && res ? (() => {
+    // Misma altura de la campaña anterior: hasta el mismo día y mes de la última lectura
+    const tope = res.ultLectura ? `${+res.ultLectura.slice(0, 4) - 1}${res.ultLectura.slice(4)}` : "";
+    return resAnt.lect.filter((r) => r["Fecha"] <= tope).reduce((s, r) => s + r["Milim."], 0);
+  })() : null;
+
+  // ---------- Selector de pluviómetro ----------
+  const selectorPluvio = (
+    <select className="agri-select" value={pl} onChange={(e) => setPluvio(e.target.value)} style={{ minWidth: 220 }}>
+      {porUbicComp.map((u) => (
+        <optgroup key={u.ubic} label={u.ubic}>
+          {u.pluvios.map((p) => <option key={p.pluvio} value={p.pluvio}>{p.pluvio} · {fmtNum(p.lect.length)} lecturas</option>)}
+        </optgroup>
+      ))}
+    </select>
+  );
 
   // ---------- Vista celular ----------
   const modoMovil = useModoMovil();
   const pdfMovil = usePdfMovil(exportarPDF);
   const [filtrosMovil, setFiltrosMovil] = useState(false);
-  const nFiltrosMovil = [pluvio !== "Todos", !!desde, !!hasta].filter(Boolean).length;
   const vistaMovil = (
     <div className="mv">
-      <MCabecera meta={meta} nota={fechaRef ? `última lectura ${fmtDate(fechaRef)}` : undefined} modosPdf={modosPdfMovil(MODOS_PDF)} onPdf={pdfMovil.pedir}
-        filtrosActivos={nFiltrosMovil} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
-      <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={nFiltrosMovil > 0} onLimpiar={() => { setPluvio("Todos"); setDesde(""); setHasta(""); }}>
-        <MCampoFiltro label="Pluviómetro" ancho>
-          <select className="agri-select" value={pluvio} onChange={(e) => setPluvio(e.target.value)}>
-            <option value="Todos">Todos los pluviómetros</option>
-            {pluvios.map((p) => <option key={p} value={p}>{p}</option>)}
+      <MCabecera meta={meta} nota={`campaña ${camp}`} modosPdf={modosPdfMovil(MODOS_PDF)} onPdf={pdfMovil.pedir}
+        filtrosActivos={ubicacion !== "Todas" ? 1 : 0} filtrosAbiertos={filtrosMovil} onFiltros={() => setFiltrosMovil((v) => !v)} />
+      <MPanelFiltros abierto={filtrosMovil} onCerrar={() => setFiltrosMovil(false)} hayFiltros={ubicacion !== "Todas"} onLimpiar={() => setUbicacion("Todas")}>
+        {campanas.length > 1 && (
+          <MCampoFiltro label="Campaña">
+            <select className="agri-select" value={camp} onChange={(e) => setCampana(e.target.value)}>{campanas.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+          </MCampoFiltro>
+        )}
+        <MCampoFiltro label="Ubicación" ancho>
+          <select className="agri-select" value={ubicacion} onChange={(e) => setUbicacion(e.target.value)}>
+            <option value="Todas">Todas las ubicaciones</option>
+            {ubicaciones.map((u) => <option key={u} value={u}>{u}</option>)}
           </select>
         </MCampoFiltro>
-        <MCampoFiltro label="Desde"><input type="date" className="agri-select" value={desde} onChange={(e) => setDesde(e.target.value)} /></MCampoFiltro>
-        <MCampoFiltro label="Hasta"><input type="date" className="agri-select" value={hasta} onChange={(e) => setHasta(e.target.value)} /></MCampoFiltro>
       </MPanelFiltros>
-      <MChips valor={ubicacion} onChange={setUbicacion} opciones={[["Todas", "Todas"], ...ubicaciones.map((u) => [u, u])]} />
-      {filtered.length === 0 ? <div className="agri-card mv-vacio">Ninguna lectura coincide con los filtros.</div> : (<>
-        <MKpis>
-          <MKpi label="Última lluvia" valor={kpis.ultFecha ? fmtDate(kpis.ultFecha) : "—"} sub={kpis.ultFecha ? `${fmtNum(kpis.ultProm)} mm promedio · ${kpis.ultN} ${kpis.ultN === 1 ? "pluviómetro" : "pluviómetros"}` : undefined} />
-          <MKpi label="Mayor lluvia" valor={kpis.mayor ? fmtMm(kpis.mayor["Milim."]) : "—"} sub={kpis.mayor ? `${kpis.mayor["Pluviometro"]} · ${fmtDate(kpis.mayor["Fecha"])}` : undefined} />
-          <MKpi label="Días con lluvia" valor={fmtNum(kpis.diasConLluvia)} />
-          <MKpi label="Pluviómetros" valor={fmtNum(porPluvio.length)} sub={kpis.sinDatos ? `${kpis.sinDatos} sin datos hace +${DIAS_SIN_DATOS_AVISO} días` : `${porUbic.length} ubicaciones`} />
-        </MKpis>
-        <MTarjeta titulo="Lluvia por mes" sub="Promedio de los pluviómetros con lecturas en el mes">
-          <MBarras items={lluviaMensual.map((m) => ({ key: m.ym, label: m.label, valor: m.mm, texto: fmtMm(m.mm), color: AZUL }))} />
-        </MTarjeta>
-        <MTarjeta titulo="Pluviómetros" sub="Acumulado del período. Tocá una ubicación y después un pluviómetro.">
-          <MLista items={porUbic.map((u) => ({
-            key: u.ubic, titulo: u.ubic, sub: `${u.pluvios.length} ${u.pluvios.length === 1 ? "pluviómetro" : "pluviómetros"} · última lluvia ${fmtDate(u.ultLluvia) || "—"}`, valor: fmtMm(u.mm), valorSub: u.pluvios.length > 1 ? "promedio" : undefined,
-            contenido: () => (
-              <MLista items={u.pluvios.map((p) => ({
-                key: p.pluvio, titulo: p.pluvio, sub: `${p.lecturas.length} lecturas · ${p.diasLluvia} con lluvia`, valor: fmtMm(p.mm),
-                contenido: () => (<>
-                  <MFilas filas={[
-                    ["Última lluvia", p.ultLluvia ? `${fmtDate(p.ultLluvia)} · ${fmtNum(p.mmUlt)} mm` : "—"],
-                    ["Días sin lluvia", p.diasSinLluvia ?? "—"],
-                    ["Última lectura", fmtDate(p.ultLectura)],
-                    ["Días sin datos", <span style={{ color: p.diasSinDatos > DIAS_SIN_DATOS_AVISO ? "var(--rust)" : undefined }}>{fmtNum(p.diasSinDatos)}</span>],
-                  ]} />
-                  <div className="mv-item-sub" style={{ fontWeight: 600, margin: "8px 0 2px" }}>Últimas lecturas</div>
-                  <MFilas filas={p.lecturas.slice(0, 12).map((r) => [fmtDate(r["Fecha"]), fmtMm(r["Milim."])])} />
-                </>),
-              }))} />
-            ),
+      <MSegmento opciones={[["pluvio", "Por pluviómetro"], ["comparar", "Comparar"]]} valor={vista} onChange={setVista} />
+      {vista === "pluvio" ? (<>
+        <div style={{ margin: "4px 0 10px" }}>{selectorPluvio}</div>
+        {res && (<>
+          <MKpis>
+            <MKpi label="Acumulado campaña" valor={fmtMm(res.total)} sub={difAnt !== null ? `${campAnt} a la misma fecha: ${fmtMm(difAnt)}` : `desde ${fmtDate(res.primera)}`} />
+            <MKpi label="Última lluvia" valor={res.ultLluvia ? fmtMm(res.ultLluvia.mm) : "—"} sub={res.ultLluvia ? fmtDate(res.ultLluvia.f) : undefined} />
+            <MKpi label="Días con lluvia" valor={fmtNum(res.diasLluvia)} sub={`${fmtNum(res.lect.length)} lecturas`} />
+            <MKpi label="Mayor lluvia" valor={res.mayor ? fmtMm(res.mayor.mm) : "—"} sub={res.mayor ? fmtDate(res.mayor.f) : undefined} />
+          </MKpis>
+          <MTarjeta titulo="Lluvia por mes" sub={`${pl} · campaña ${camp}. Debajo, el acumulado al cierre de cada mes.`}>
+            <MBarras items={serieMensual.filter((s) => s.mm !== null).map((s) => ({ key: s.ym, label: mesLabel(s.ym), valor: s.mm, texto: fmtMm(s.mm), color: AZUL, detalle: `acumulado ${fmtMm(s.acum)}` }))} />
+          </MTarjeta>
+          <MTarjeta titulo="Lluvias" sub="Cada día con lluvia, de la más reciente a la más vieja">
+            <MFilas filas={Array.from(res.porDia.entries()).filter(([, v]) => v > 0).reverse().map(([f, v]) => [fmtDate(f), fmtMm(v)])} />
+          </MTarjeta>
+        </>)}
+      </>) : (
+        <MTarjeta titulo="Comparar pluviómetros" sub={`Total de la campaña ${camp} de cada pluviómetro. Tocá uno para ver sus meses.`}>
+          <MLista items={comparativo.slice().sort((a, b) => b.total - a.total).map((p) => ({
+            key: p.pluvio, titulo: p.pluvio, sub: `${p.ubic} · ${fmtNum(p.lect.length)} lecturas · última ${fmtDate(p.ultLectura)}`, valor: fmtMm(p.total),
+            contenido: () => <MFilas filas={meses.filter((ym) => p.porMes.has(ym)).map((ym) => [mesLabel(ym), fmtMm(p.porMes.get(ym))])} />,
           }))} />
         </MTarjeta>
-      </>)}
-      <MVerCompleto detalle="Gráficos de lluvias por fecha y acumulado por pluviómetro, planilla por mes y todas las lecturas." />
+      )}
+      <MVerCompleto detalle="Planilla diaria de cada pluviómetro, gráfico mensual con acumulado y comparativo por mes." />
     </div>
   );
 
   // ---------- Vista completa ----------
+  const thR = { textAlign: "right" };
   const vistaCompleta = (
     <div className="agri-shell" ref={pdfRootRef}>
       {!bootLoading && subHeader}
@@ -434,93 +430,104 @@ export default function DashboardLluvias({ slug, isAdmin, cloudDb, onLogout, cli
           </div>
         )
       ) : (<>
-        {/* Filtros */}
+        {/* Filtros y modo */}
         <div className="agri-card" style={{ padding: 14, marginBottom: 18 }}>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-            <button className="agri-chip" data-active={ubicacion === "Todas"} onClick={() => setUbicacion("Todas")}>Todas las ubicaciones</button>
-            {ubicaciones.map((u) => <button key={u} className="agri-chip" data-active={ubicacion === u} onClick={() => setUbicacion(u)}>{u}</button>)}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              <button className="agri-chip" data-active={ubicacion === "Todas"} onClick={() => setUbicacion("Todas")}>Todas las ubicaciones</button>
+              {ubicaciones.map((u) => <button key={u} className="agri-chip" data-active={ubicacion === u} onClick={() => setUbicacion(u)}>{u}</button>)}
+            </div>
+            <div className="agri-seg" style={{ display: "inline-flex", border: "1px solid var(--ink)", borderRadius: 6, overflow: "hidden" }}>
+              {[["pluvio", "Por pluviómetro"], ["comparar", "Comparar pluviómetros"]].map(([k, l]) => (
+                <button key={k} onClick={() => setVista(k)} style={{ padding: "7px 14px", fontSize: 14, border: "none", cursor: "pointer", background: vista === k ? "var(--ink)" : "transparent", color: vista === k ? "var(--surface, #fff)" : "var(--ink)" }}>{l}</button>
+              ))}
+            </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-            <select className="agri-select" value={pluvio} onChange={(e) => setPluvio(e.target.value)}>
-              <option value="Todos">Todos los pluviómetros</option>
-              {pluvios.map((p) => <option key={p} value={p}>{p}</option>)}
+            <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>Campaña</span>
+            <select className="agri-select" value={camp} onChange={(e) => setCampana(e.target.value)}>
+              {campanas.map((c) => <option key={c} value={c}>{c} (jul a jun)</option>)}
             </select>
-            <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>Desde</span>
-            <input type="date" className="agri-select" value={desde} onChange={(e) => setDesde(e.target.value)} />
-            <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>Hasta</span>
-            <input type="date" className="agri-select" value={hasta} onChange={(e) => setHasta(e.target.value)} />
-            {hayFiltros && <button className="agri-btn agri-btn-outline" onClick={limpiar}>✕ Limpiar</button>}
+            {vista === "pluvio" && (<><span style={{ fontSize: 12, color: "var(--ink-soft)", marginLeft: 6 }}>Pluviómetro</span>{selectorPluvio}</>)}
           </div>
         </div>
 
-        {filtered.length === 0 ? (
-          <div className="agri-card" style={{ padding: 40, textAlign: "center", color: "var(--ink-soft)" }}>Ninguna lectura coincide con los filtros.</div>
-        ) : (<>
-          {/* KPIs */}
-          <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 12, marginBottom: 18 }}>
-            <div className="agri-card" style={{ padding: 14 }}>
-              <div className="agri-kpi-label">Última lluvia</div>
-              <div className="agri-kpi-value">{kpis.ultFecha ? fmtDate(kpis.ultFecha) : "—"}</div>
-              {kpis.ultFecha && <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 4 }}>{fmtNum(kpis.ultProm)} mm promedio · {kpis.ultN} {kpis.ultN === 1 ? "pluviómetro" : "pluviómetros"}</div>}
-            </div>
-            <div className="agri-card" style={{ padding: 14 }}>
-              <div className="agri-kpi-label">Mayor lluvia</div>
-              <div className="agri-kpi-value">{kpis.mayor ? fmtMm(kpis.mayor["Milim."]) : "—"}</div>
-              {kpis.mayor && <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 4 }}>{kpis.mayor["Pluviometro"]} · {fmtDate(kpis.mayor["Fecha"])}</div>}
-            </div>
-            <div className="agri-card" style={{ padding: 14 }}>
-              <div className="agri-kpi-label">Mayor acumulado</div>
-              <div className="agri-kpi-value">{kpis.acumMax ? fmtMm(kpis.acumMax.mm) : "—"}</div>
-              {kpis.acumMax && <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 4 }}>{kpis.acumMax.pluvio} · {kpis.acumMax.ubic}</div>}
-            </div>
-            <div className="agri-card" style={{ padding: 14 }}>
-              <div className="agri-kpi-label">Días con lluvia</div>
-              <div className="agri-kpi-value">{fmtNum(kpis.diasConLluvia)}</div>
-              <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 4 }}>en algún pluviómetro</div>
-            </div>
-            <div className="agri-card" style={{ padding: 14 }}>
-              <div className="agri-kpi-label">Pluviómetros</div>
-              <div className="agri-kpi-value">{fmtNum(porPluvio.length)}</div>
-              <div style={{ fontSize: 11, color: kpis.sinDatos ? "var(--rust)" : "var(--ink-soft)", marginTop: 4 }}>
-                {kpis.sinDatos ? `${kpis.sinDatos} sin datos hace más de ${DIAS_SIN_DATOS_AVISO} días` : `${porUbic.length} ubicaciones`}
-              </div>
-            </div>
+        {vista === "pluvio" && res && (<>
+          <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 12, marginBottom: 18 }}>
+            {kpi(`Acumulado campaña ${camp}`, fmtMm(res.total), difAnt !== null ? `${campAnt} a la misma fecha: ${fmtMm(difAnt)}` : `${pl} · desde ${fmtDate(res.primera)}`)}
+            {kpi("Última lluvia", res.ultLluvia ? fmtMm(res.ultLluvia.mm) : "—", res.ultLluvia ? fmtDate(res.ultLluvia.f) : undefined)}
+            {kpi("Días con lluvia", fmtNum(res.diasLluvia), `${fmtNum(res.lect.length)} lecturas cargadas`)}
+            {kpi("Mayor lluvia", res.mayor ? fmtMm(res.mayor.mm) : "—", res.mayor ? fmtDate(res.mayor.f) : undefined)}
+            {kpi("Última lectura", fmtDate(res.ultLectura), dias(res.ultLectura, fechaRef) > DIAS_SIN_DATOS_AVISO ? `${dias(res.ultLectura, fechaRef)} días antes que el resto` : undefined, dias(res.ultLectura, fechaRef) > DIAS_SIN_DATOS_AVISO ? "var(--rust)" : undefined)}
           </div>
 
-          {/* Gráficos */}
-          <div data-pdf="resumen" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(340px,1fr))", gap: 14, marginBottom: 14 }}>
-            <div className="agri-card" style={{ padding: 16 }}>
-              <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Lluvia por mes (mm)</div>
-              <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>Promedio de los pluviómetros con lecturas en el mes</div>
-              <ResponsiveContainer width="100%" height={230}>
-                <BarChart data={lluviaMensual} margin={{ left: -10, top: 16 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#DCD2B8" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#6B5E4F" }} axisLine={{ stroke: "#DCD2B8" }} tickLine={false} />
-                  <YAxis tick={{ fontSize: 11, fill: "#6B5E4F" }} axisLine={false} tickLine={false} />
-                  <Tooltip content={<TooltipMm />} cursor={{ fill: "rgba(63,127,158,0.08)" }} />
-                  <Bar dataKey="mm" fill={AZUL} radius={[3, 3, 0, 0]} maxBarSize={48}><LabelList dataKey="mm" content={<EtiquetaArriba />} /></Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="agri-card" style={{ padding: 16 }}>
-              <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Lluvias por fecha (mm)</div>
-              <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>Cada lluvia: promedio de los pluviómetros que leyeron ese día</div>
-              <ResponsiveContainer width="100%" height={230}>
-                <BarChart data={lluviaDiaria} margin={{ left: -10, top: 16 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#DCD2B8" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: "#6B5E4F" }} axisLine={{ stroke: "#DCD2B8" }} tickLine={false} interval="preserveStartEnd" minTickGap={14} />
-                  <YAxis tick={{ fontSize: 11, fill: "#6B5E4F" }} axisLine={false} tickLine={false} />
-                  <Tooltip content={<TooltipMm />} cursor={{ fill: "rgba(63,127,158,0.08)" }} />
-                  <Bar dataKey="mm" fill={AZUL} radius={[2, 2, 0, 0]} maxBarSize={14} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
           <div data-pdf="resumen" className="agri-card" style={{ padding: 16, marginBottom: 14 }}>
-            <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Acumulado por pluviómetro (mm)</div>
-            <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>Suma de las lecturas del período. Ojo: los pluviómetros con pocas lecturas acumulan menos.</div>
-            <ResponsiveContainer width="100%" height={Math.max(160, acumuladoPorPluvio.length * 24 + 30)}>
-              <BarChart data={acumuladoPorPluvio} layout="vertical" margin={{ left: 10, right: 40 }}>
+            <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Lluvia por mes y acumulado · {pl}</div>
+            <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>
+              Barras: milímetros de cada mes. Línea: acumulado de la campaña{hayAnt ? `, comparado con la campaña ${campAnt} del mismo pluviómetro` : ""}.
+            </div>
+            <ResponsiveContainer width="100%" height={280}>
+              <ComposedChart data={serieMensual} margin={{ left: -5, right: 10, top: 18 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#DCD2B8" vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 12, fill: "#6B5E4F" }} axisLine={{ stroke: "#DCD2B8" }} tickLine={false} />
+                <YAxis yAxisId="mes" tick={{ fontSize: 11, fill: "#6B5E4F" }} axisLine={false} tickLine={false} />
+                <YAxis yAxisId="acum" orientation="right" tick={{ fontSize: 11, fill: "#6B5E4F" }} axisLine={false} tickLine={false} />
+                <Tooltip content={<TooltipSeries />} cursor={{ fill: "rgba(63,127,158,0.08)" }} />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                {hayAnt && <Bar yAxisId="mes" dataKey="mmAnt" name={`Mes ${campAnt}`} fill={AZUL_CLARO} radius={[3, 3, 0, 0]} maxBarSize={22} />}
+                <Bar yAxisId="mes" dataKey="mm" name={`Mes ${camp}`} fill={AZUL} radius={[3, 3, 0, 0]} maxBarSize={hayAnt ? 22 : 44}><LabelList dataKey="mm" content={<EtiquetaArriba />} /></Bar>
+                {hayAnt && <Line yAxisId="acum" dataKey="acumAnt" name={`Acumulado ${campAnt}`} stroke="#B8842E" strokeDasharray="5 4" strokeWidth={2} dot={false} />}
+                <Line yAxisId="acum" dataKey="acum" name={`Acumulado ${camp}`} stroke="#4B6B3A" strokeWidth={2.5} dot={{ r: 3 }} connectNulls={false} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+
+          {/* Planilla diaria: la planilla de lluvias de campo (días × meses) */}
+          <div data-pdf="pantalla" className="agri-card" style={{ padding: 16, marginBottom: 14, overflowX: "auto" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
+              <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Planilla de lluvias · {pl} <span style={{ fontWeight: 400, fontSize: 13, color: "var(--ink-soft)" }}>{ubicDe(pl)} · campaña {camp}</span></div>
+              <button className="agri-btn agri-btn-outline" onClick={exportar}><Download size={14} /> Exportar</button>
+            </div>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+              <thead><tr>
+                <th className="agri-th" style={{ width: 44 }}>Día</th>
+                {meses.map((ym) => <th key={ym} className="agri-th" style={thR}>{mesLabel(ym)}</th>)}
+              </tr></thead>
+              <tbody>
+                {filaDiaria(meses, res.porDia).map((fila, i) => (
+                  <tr key={i} style={{ borderBottom: "1px solid var(--line)" }}>
+                    <td style={{ padding: "2px 8px", color: "var(--ink-soft)" }}>{i + 1}</td>
+                    {fila.map((v, j) => (
+                      <td key={j} style={{ padding: "2px 8px", textAlign: "right", background: v === null ? "rgba(107,94,79,0.08)" : v > 0 ? `rgba(63,127,158,${Math.min(0.55, 0.12 + v / 160)})` : undefined, fontWeight: v > 0 ? 600 : 400, color: v === 0 ? "var(--ink-soft)" : undefined }}>
+                        {v === null || v === "" ? "" : fmtNum(v)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+                <tr style={{ borderTop: "2px solid var(--ink)" }}>
+                  <td style={{ padding: "6px 8px", fontWeight: 700 }}>Total</td>
+                  {meses.map((ym) => <td key={ym} style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700 }}>{res.porMes.has(ym) ? fmtNum(res.porMes.get(ym)) : ""}</td>)}
+                </tr>
+                <tr>
+                  <td style={{ padding: "4px 8px", color: "var(--ink-soft)" }}>Días</td>
+                  {meses.map((ym) => { const n = Array.from(res.porDia.entries()).filter(([f, v]) => f.startsWith(ym) && v > 0).length; return <td key={ym} style={{ padding: "4px 8px", textAlign: "right", color: "var(--ink-soft)" }}>{res.porMes.has(ym) ? n : ""}</td>; })}
+                </tr>
+                <tr>
+                  <td style={{ padding: "4px 8px", fontWeight: 600 }}>Acum.</td>
+                  {serieMensual.map((s) => <td key={s.ym} style={{ padding: "4px 8px", textAlign: "right", fontWeight: 600, color: "var(--green)" }}>{s.acum === null ? "" : fmtNum(s.acum)}</td>)}
+                </tr>
+              </tbody>
+            </table>
+            <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 8 }}>Milímetros por día. Vacío: sin lectura. 0: se leyó y no llovió. Días: días con lluvia en el mes. Acum.: acumulado de la campaña al cierre del mes.</div>
+          </div>
+        </>)}
+
+        {vista === "comparar" && (<>
+          <div data-pdf="resumen" className="agri-card" style={{ padding: 16, marginBottom: 14 }}>
+            <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Total de la campaña {camp} por pluviómetro (mm)</div>
+            <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>Cada barra es un pluviómetro. Los que tienen pocas lecturas cargadas suman menos.</div>
+            <ResponsiveContainer width="100%" height={Math.max(160, comparativo.length * 24 + 30)}>
+              <BarChart data={comparativo.slice().sort((a, b) => b.total - a.total).map((p) => ({ name: p.pluvio, mm: p.total, titulo: `${p.pluvio} · ${p.ubic}`, nota: `${p.lect.length} lecturas · última ${fmtDate(p.ultLectura)}` }))} layout="vertical" margin={{ left: 10, right: 40 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#DCD2B8" horizontal={false} />
                 <XAxis type="number" tick={{ fontSize: 11, fill: "#6B5E4F" }} axisLine={false} tickLine={false} />
                 <YAxis type="category" dataKey="name" width={110} tick={{ fontSize: 11, fill: "#2B2118" }} axisLine={false} tickLine={false} />
@@ -529,145 +536,68 @@ export default function DashboardLluvias({ slug, isAdmin, cloudDb, onLogout, cli
               </BarChart>
             </ResponsiveContainer>
           </div>
-
-          {/* Pluviómetros por ubicación */}
-          <div data-pdf="pantalla" className="agri-card" style={{ padding: 16, marginBottom: 14 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
-              <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Pluviómetros</div>
-              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>días contados hasta el {fmtDate(fechaRef)} · tocá una ubicación y después un pluviómetro</span>
-                <button className="agri-btn agri-btn-outline" onClick={() => {
-                  const todas = porUbic.every((u) => abiertos[u.ubic]);
-                  setAbiertos(todas ? {} : Object.fromEntries(porUbic.map((u) => [u.ubic, true])));
-                }}>{porUbic.every((u) => abiertos[u.ubic]) ? "Replegar todo" : "Expandir todo"}</button>
-                <button className="agri-btn agri-btn-outline" onClick={exportar}><Download size={14} /> Exportar</button>
-              </div>
-            </div>
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead><tr>
-                {["Ubicación / Pluviómetro", "Lecturas", "Días con lluvia", "Acumulado", "Última lluvia", "Días sin lluvia", "Última lectura", "Días sin datos"].map((h, i) => (
-                  <th key={h} className="agri-th" style={{ textAlign: i ? "right" : "left" }}>{h}</th>
-                ))}
-              </tr></thead>
-              <tbody>
-                {porUbic.map((u) => {
-                  const ab = !!abiertos[u.ubic];
-                  return (
-                    <React.Fragment key={u.ubic}>
-                      <tr style={{ cursor: "pointer", background: "var(--surface-alt, #F0EBE0)" }} onClick={() => setAbiertos((p) => ({ ...p, [u.ubic]: !p[u.ubic] }))}>
-                        <td style={{ padding: "9px 12px", fontWeight: 700, fontSize: 13 }}>
-                          <span style={{ color: "var(--ink-soft)", fontSize: 12, marginRight: 6 }}>{ab ? "▾" : "▸"}</span>{u.ubic}
-                          <span style={{ fontWeight: 400, color: "var(--ink-soft)", fontSize: 12 }}> · {u.pluvios.length} {u.pluvios.length === 1 ? "pluviómetro" : "pluviómetros"}</span>
-                        </td>
-                        <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(u.lecturas)}</td>
-                        <td className="agri-td" />
-                        <td className="agri-td" style={{ textAlign: "right", fontWeight: 700 }} title={u.pluvios.length > 1 ? "Promedio de sus pluviómetros" : undefined}>
-                          {fmtMm(u.mm)}{u.pluvios.length > 1 && <span style={{ fontWeight: 400, fontSize: 11, color: "var(--ink-soft)" }}> prom.</span>}
-                        </td>
-                        <td className="agri-td" style={{ textAlign: "right" }}>{fmtDate(u.ultLluvia) || "—"}</td>
-                        <td className="agri-td" />
-                        <td className="agri-td" style={{ textAlign: "right" }}>{fmtDate(u.ultLectura)}</td>
-                        <td className="agri-td" />
-                      </tr>
-                      {ab && u.pluvios.map((p) => {
-                        const pa = pluvAbierto === p.pluvio;
-                        return (
-                          <React.Fragment key={p.pluvio}>
-                            <tr className="agri-tr" style={{ cursor: "pointer" }} onClick={() => setPluvAbierto(pa ? null : p.pluvio)}>
-                              <td className="agri-td" style={{ paddingLeft: 30 }}>
-                                {pa ? <ChevronDown size={13} style={{ verticalAlign: -2, marginRight: 4 }} /> : <ChevronRight size={13} style={{ verticalAlign: -2, marginRight: 4 }} />}{p.pluvio}
-                              </td>
-                              <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(p.lecturas.length)}</td>
-                              <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(p.diasLluvia)}</td>
-                              <td className="agri-td" style={{ textAlign: "right", fontWeight: 600 }}>{fmtMm(p.mm)}</td>
-                              <td className="agri-td" style={{ textAlign: "right" }}>{p.ultLluvia ? <>{fmtDate(p.ultLluvia)} <span style={{ color: "var(--ink-soft)" }}>· {fmtNum(p.mmUlt)} mm</span></> : "—"}</td>
-                              <td className="agri-td" style={{ textAlign: "right" }}>{celdaDias(p.diasSinLluvia)}</td>
-                              <td className="agri-td" style={{ textAlign: "right" }}>{fmtDate(p.ultLectura)}</td>
-                              <td className="agri-td" style={{ textAlign: "right" }}>{celdaDias(p.diasSinDatos, true)}</td>
-                            </tr>
-                            {pa && (
-                              <tr><td colSpan={8} style={{ padding: "0 0 6px 30px" }}>
-                                <div style={{ borderLeft: `3px solid ${AZUL}`, background: "var(--surface)", padding: "8px 12px", display: "flex", flexWrap: "wrap", gap: "4px 14px", fontSize: 12 }}>
-                                  {p.lecturas.slice().reverse().map((r, i) => (
-                                    <span key={i} style={{ whiteSpace: "nowrap", color: r["Milim."] > 0 ? "var(--ink)" : "var(--ink-soft)" }}>
-                                      {fmtDate(r["Fecha"])}: <b style={{ fontWeight: r["Milim."] > 0 ? 700 : 400 }}>{fmtNum(r["Milim."])} mm</b>
-                                    </span>
-                                  ))}
-                                </div>
-                              </td></tr>
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-            <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 8 }}>
-              Ubicación: promedio de sus pluviómetros. Días sin lluvia y sin datos: hasta la última lectura de todos los datos ({fmtDate(fechaRef)}). En rojo, más de {DIAS_SIN_DATOS_AVISO} días sin datos.
-            </div>
-          </div>
-
-          {/* Planilla por mes */}
           <div data-pdf="pantalla" className="agri-card" style={{ padding: 16, marginBottom: 14, overflowX: "auto" }}>
-            <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600, marginBottom: 10 }}>Lluvia por mes (mm)</div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
+              <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Comparativo por mes (mm)</div>
+              <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>tocá un pluviómetro para ver su planilla</span>
+            </div>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead><tr>
                 <th className="agri-th">Pluviómetro</th>
-                {meses.map((ym) => <th key={ym} className="agri-th" style={{ textAlign: "right" }}>{mesLabel(ym)}</th>)}
-                <th className="agri-th" style={{ textAlign: "right" }}>Total</th>
+                {mesesConDatos.map((ym) => <th key={ym} className="agri-th" style={thR}>{mesLabel(ym)}</th>)}
+                <th className="agri-th" style={thR}>Total</th>
+                <th className="agri-th" style={thR}>Días c/lluvia</th>
+                <th className="agri-th" style={thR}>Lecturas</th>
+                <th className="agri-th" style={thR}>Última lectura</th>
               </tr></thead>
               <tbody>
-                {porUbic.map((u) => (
+                {porUbicComp.map((u) => (
                   <React.Fragment key={u.ubic}>
-                    <tr style={{ background: "var(--surface-alt, #F0EBE0)" }}><td colSpan={meses.length + 2} style={{ padding: "6px 12px", fontWeight: 700, fontSize: 12 }}>{u.ubic}</td></tr>
+                    <tr style={{ background: "var(--surface-alt, #F0EBE0)" }}><td colSpan={mesesConDatos.length + 5} style={{ padding: "6px 12px", fontWeight: 700, fontSize: 12 }}>{u.ubic}</td></tr>
                     {u.pluvios.map((p) => (
-                      <tr key={p.pluvio} className="agri-tr">
+                      <tr key={p.pluvio} className="agri-tr" style={{ cursor: "pointer" }} onClick={() => { setPluvio(p.pluvio); setVista("pluvio"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
                         <td className="agri-td" style={{ paddingLeft: 24 }}>{p.pluvio}</td>
-                        {meses.map((ym) => { const v = mmMes(p.pluvio, ym); return <td key={ym} className="agri-td" style={{ textAlign: "right", color: v === null ? "var(--ink-soft)" : undefined }}>{v === null ? "·" : fmtNum(v)}</td>; })}
-                        <td className="agri-td" style={{ textAlign: "right", fontWeight: 700 }}>{fmtNum(p.mm)}</td>
+                        {mesesConDatos.map((ym) => <td key={ym} className="agri-td" style={{ textAlign: "right", color: p.porMes.has(ym) ? undefined : "var(--ink-soft)" }}>{p.porMes.has(ym) ? fmtNum(p.porMes.get(ym)) : "·"}</td>)}
+                        <td className="agri-td" style={{ textAlign: "right", fontWeight: 700 }}>{fmtNum(p.total)}</td>
+                        <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(p.diasLluvia)}</td>
+                        <td className="agri-td" style={{ textAlign: "right" }}>{fmtNum(p.lect.length)}</td>
+                        <td className="agri-td" style={{ textAlign: "right", color: p.atraso > DIAS_SIN_DATOS_AVISO ? "var(--rust)" : undefined, fontWeight: p.atraso > DIAS_SIN_DATOS_AVISO ? 600 : 400 }}>{fmtDate(p.ultLectura)}</td>
                       </tr>
                     ))}
                   </React.Fragment>
                 ))}
-                <tr>
-                  <td className="agri-td" style={{ fontWeight: 700, borderTop: "2px solid var(--line)" }}>Promedio</td>
-                  {lluviaMensual.map((m) => <td key={m.ym} className="agri-td" style={{ textAlign: "right", fontWeight: 700, borderTop: "2px solid var(--line)" }}>{fmtNum(m.mm)}</td>)}
-                  <td className="agri-td" style={{ textAlign: "right", fontWeight: 700, borderTop: "2px solid var(--line)" }}>{fmtNum(lluviaMensual.reduce((s, m) => s + m.mm, 0))}</td>
-                </tr>
               </tbody>
             </table>
-            <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 8 }}>“·”: sin lecturas ese mes. Promedio: de los pluviómetros con lecturas en el mes.</div>
-          </div>
-
-          {/* Lecturas */}
-          <div className="agri-card" style={{ padding: 16 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Detalle de lecturas</div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>{fmtNum(filtered.length)} lecturas</span>
-                <button className="agri-btn agri-btn-outline" onClick={exportar}><Download size={14} /> Exportar</button>
-                <button className="agri-btn agri-btn-outline" onClick={() => setVerMovs((v) => !v)}>{verMovs ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button>
-              </div>
-            </div>
-            {verMovs && (
-              <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 10 }}>
-                <thead><tr>{["Fecha", "Ubicación", "Pluviómetro", "Milímetros"].map((h, i) => <th key={h} className="agri-th" style={{ textAlign: i === 3 ? "right" : "left" }}>{h}</th>)}</tr></thead>
-                <tbody>
-                  {[...filtered].sort((a, b) => b["Fecha"].localeCompare(a["Fecha"]) || a["Pluviometro"].localeCompare(b["Pluviometro"])).map((r, i) => (
-                    <tr key={i} className="agri-tr">
-                      <td className="agri-td">{fmtDate(r["Fecha"])}</td>
-                      <td className="agri-td">{r["Ubicación"]}</td>
-                      <td className="agri-td">{r["Pluviometro"]}</td>
-                      <td className="agri-td" style={{ textAlign: "right", fontWeight: r["Milim."] > 0 ? 600 : 400, color: r["Milim."] > 0 ? undefined : "var(--ink-soft)" }}>{fmtNum(r["Milim."])}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+            <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 8 }}>“·”: sin lecturas ese mes. En rojo: última lectura más de {DIAS_SIN_DATOS_AVISO} días antes que la más reciente de todos ({fmtDate(fechaRef)}).</div>
           </div>
         </>)}
+
+        {/* Lecturas */}
+        <div className="agri-card" style={{ padding: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div className="agri-serif" style={{ fontSize: 15, fontWeight: 600 }}>Detalle de lecturas</div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>{fmtNum(deCamp.length)} lecturas de la campaña {camp}</span>
+              <button className="agri-btn agri-btn-outline" onClick={exportar}><Download size={14} /> Exportar</button>
+              <button className="agri-btn agri-btn-outline" onClick={() => setVerMovs((v) => !v)}>{verMovs ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button>
+            </div>
+          </div>
+          {verMovs && (
+            <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 10 }}>
+              <thead><tr>{["Fecha", "Ubicación", "Pluviómetro", "Milímetros"].map((h, i) => <th key={h} className="agri-th" style={{ textAlign: i === 3 ? "right" : "left" }}>{h}</th>)}</tr></thead>
+              <tbody>
+                {deCamp.filter((r) => ubicacion === "Todas" || sinUbic(r["Ubicación"]) === ubicacion).sort((a, b) => b["Fecha"].localeCompare(a["Fecha"]) || a["Pluviometro"].localeCompare(b["Pluviometro"])).map((r, i) => (
+                  <tr key={i} className="agri-tr">
+                    <td className="agri-td">{fmtDate(r["Fecha"])}</td>
+                    <td className="agri-td">{r["Ubicación"]}</td>
+                    <td className="agri-td">{r["Pluviometro"]}</td>
+                    <td className="agri-td" style={{ textAlign: "right", fontWeight: r["Milim."] > 0 ? 600 : 400, color: r["Milim."] > 0 ? undefined : "var(--ink-soft)" }}>{fmtNum(r["Milim."])}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
       </>)}
     </div>
   );
